@@ -69,18 +69,25 @@ else:
     action = "สร้างแท็บใหม่จาก " + tpl
 
 serial0 = datetime.date(1899, 12, 30)
+# สีช่อง: สลับเทาอ่อน/ขาวทีละวัน (วันคู่เทา) และวันอาทิตย์ (ร้านหยุด) สีเทาเข้มทั้งแถว C:L
+GREY, WHITE, SUNDAY = {"red": 0.953, "green": 0.953, "blue": 0.953}, {"red": 1, "green": 1, "blue": 1}, {"red": 0.6, "green": 0.6, "blue": 0.6}
 data_rows = []
 for d in range(days):
+    band = GREY if (d + 1) % 2 == 0 else WHITE
+    fill = SUNDAY if datetime.date(y, m, d + 1).weekday() == 6 else band
     # แท็บเดิมพิมพ์วันที่เป็นปี พ.ศ. (เช่น 01/10/2569) จึงใช้ปี พ.ศ. ในค่าวันที่ด้วย ให้แสดงเหมือนกัน
     serial = (datetime.date(be, m, d + 1) - serial0).days
-    cells = [{"userEnteredValue": {"numberValue": serial}}]
+    cells = [{"userEnteredValue": {"numberValue": serial}, "userEnteredFormat": {"backgroundColor": band}}]
     for v in totals[d]:
-        cells.append({"userEnteredValue": {"numberValue": v}} if v else {})
+        c = {"userEnteredFormat": {"backgroundColor": fill}}
+        if v:
+            c["userEnteredValue"] = {"numberValue": v}
+        cells.append(c)
     data_rows.append({"values": cells})
 reqs.append({"updateCells": {"start": {"sheetId": sid, "rowIndex": 1, "columnIndex": 1},
                              "rows": [{"values": [{"userEnteredValue": {"stringValue": f"{MONTH_FULL[m - 1]} {be}"}}]}],
                              "fields": "userEnteredValue"}})
-reqs.append({"updateCells": {"start": {"sheetId": sid, "rowIndex": 4, "columnIndex": 1}, "rows": data_rows, "fields": "userEnteredValue"}})
+reqs.append({"updateCells": {"start": {"sheetId": sid, "rowIndex": 4, "columnIndex": 1}, "rows": data_rows, "fields": "userEnteredValue,userEnteredFormat.backgroundColor"}})
 print(json.dumps(reqs, ensure_ascii=False))
 col = ["PPด้านสี", "PPด้านขาวดำ", "PPเงาสี", "PPเงาขาวดำ", "PPใสสี", "PPใสขาวดำ", "กระดาษเงาสี", "กระดาษเงาขาวดำ", "การ์ดขาวสี", "การ์ดขาวขาวดำ"]
 sums = [sum(t[i] for t in totals) for i in range(10)]
