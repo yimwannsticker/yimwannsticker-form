@@ -67,6 +67,7 @@ function doGet(e) {
     if (e && e.parameter && e.parameter.action === 'pack_list') return json_(packList_());
     if (e && e.parameter && e.parameter.action === 'pack_search') return json_(packSearch_(e.parameter.q));
     if (e && e.parameter && e.parameter.action === 'line_list') return json_(lineList_(e.parameter.month));
+    if (e && e.parameter && e.parameter.action === 'waste_list') return json_(wasteList_(e.parameter.month));
     if (e && e.parameter && e.parameter.action === 'dash_files') return json_(dashFiles_(e.parameter.since));
     if (e && e.parameter && e.parameter.action === 'sales_list') return json_(salesList_(e.parameter.force === '1'));
     const records = readRows_(getSheet_(), HEADER.length).map(toRecord_);
@@ -129,6 +130,8 @@ function doPost(e) {
     if (body.action === 'sales_daily') return json_(salesDaily_(body));
     if (body.action === 'line_save') return json_(lineSave_(body));
     if (body.action === 'line_delete') return json_(lineDelete_(body));
+    if (body.action === 'waste_save') return json_(wasteSave_(body));
+    if (body.action === 'waste_delete') return json_(wasteDelete_(body));
 
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
@@ -609,6 +612,117 @@ function lineDelete_(body) {
   }
 }
 
+
+// ================= งานเสีย (บันทึกสิ้นเดือน) =================
+// 1 แถว = 1 รายการ ชื่อคอลัมน์และค่าเป็นรหัสภาษาอังกฤษ (ระบบอื่นอ่านต่อ ห้ามเปลี่ยน)
+// recorded_at ใช้เป็นรหัสของแถวด้วย (แก้ไขรายการแล้วยังเก็บเวลาเดิม)
+const WASTE_NAME = 'งานเสีย';
+const WASTE_HEADER = ['month', 'type', 'who', 'cause', 'material', 'color', 'sheets_a3', 'note', 'recorded_at'];
+const WASTE_CAUSES = {
+  human: ['diecut_reversed', 'wrong_file', 'other'],
+  machine: ['color_off', 'paper_jam', 'other'],
+};
+const WASTE_WHO = ['staff1', 'staff2', 'staff3', 'machine'];
+const WASTE_MATERIALS = ['pp_matte', 'pp_gloss', 'pp_clear', 'paper_gloss'];
+const WASTE_COLORS = ['color', 'bw'];
+
+function wasteSheet_() {
+  const sh = getSheet_(WASTE_NAME, WASTE_HEADER);
+  sh.getRange('A:A').setNumberFormat('@'); // month เก็บเป็นข้อความ 2026-11
+  sh.getRange('I:I').setNumberFormat('@'); // recorded_at เก็บเป็นข้อความ ISO
+  return sh;
+}
+
+function wasteRows_(sh) {
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, WASTE_HEADER.length).getValues();
+}
+
+function wasteRec_(r) {
+  const txt = (v, fmt) => v instanceof Date ? Utilities.formatDate(v, 'Asia/Bangkok', fmt) : String(v || '');
+  return { month: txt(r[0], 'yyyy-MM'), type: String(r[1]), who: String(r[2]), cause: String(r[3]),
+    material: String(r[4]), color: String(r[5]), sheets_a3: Number(r[6]) || 0, note: String(r[7] || ''),
+    recorded_at: r[8] instanceof Date ? r[8].toISOString() : String(r[8] || '') };
+}
+
+function wasteList_(month) {
+  const rows = wasteRows_(wasteSheet_()).filter(r => r[8]).map(wasteRec_);
+  return { ok: true, month: month || '', items: rows.filter(o => !month || o.month === month) };
+}
+
+function wasteFind_(sh, id) {
+  const last = sh.getLastRow();
+  if (last < 2 || !id) return 0;
+  const ids = sh.getRange(2, 9, last - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    const v = ids[i][0] instanceof Date ? ids[i][0].toISOString() : String(ids[i][0]);
+    if (v === String(id)) return i + 2;
+  }
+  return 0;
+}
+
+// body.item = {month, who, cause, material, color, sheets_a3, note}
+// body.id = recorded_at ของรายการที่จะแก้ · body.merge_into = recorded_at ของรายการที่จะบวกจำนวนเข้าไป
+function wasteSave_(body) {
+  const o = body.item || {};
+  const month = String(o.month || '');
+  const who = String(o.who || '');
+  const type = who === 'machine' ? 'machine' : 'human';
+  const sheets = Math.round(Number(o.sheets_a3) * 100) / 100;
+  const note = String(o.note || '').trim().slice(0, 300);
+  if (!/^\d{4}-\d{2}$/.test(month)) return { ok: false, error: 'เดือนไม่ถูกต้อง' };
+  if (WASTE_WHO.indexOf(who) < 0) return { ok: false, error: 'เลือกว่างานเสียของใคร' };
+  if (WASTE_CAUSES[type].indexOf(o.cause) < 0) return { ok: false, error: 'เลือกสาเหตุ' };
+  if (WASTE_MATERIALS.indexOf(o.material) < 0) return { ok: false, error: 'เลือกวัสดุ' };
+  if (WASTE_COLORS.indexOf(o.color) < 0) return { ok: false, error: 'เลือกสี' };
+  if (!(sheets > 0)) return { ok: false, error: 'จำนวนต้องมากกว่า 0' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = wasteSheet_();
+    if (body.merge_into) {
+      const r = wasteFind_(sh, body.merge_into);
+      if (!r) return { ok: false, error: 'ไม่พบรายการเดิม (อาจถูกลบไปแล้ว)' };
+      const old = wasteRec_(sh.getRange(r, 1, 1, WASTE_HEADER.length).getValues()[0]);
+      const total = Math.round((old.sheets_a3 + sheets) * 100) / 100;
+      const notes = [old.note, note].filter(Boolean).join(' / ');
+      sh.getRange(r, 7, 1, 2).setValues([[total, notes]]);
+      return { ok: true, merged: true, item: Object.assign(old, { sheets_a3: total, note: notes }) };
+    }
+    let r = 0, at = new Date().toISOString();
+    if (body.id) {
+      r = wasteFind_(sh, body.id);
+      if (!r) return { ok: false, error: 'ไม่พบรายการนี้ (อาจถูกลบไปแล้ว)' };
+      at = String(body.id);
+    } else {
+      r = Math.max(sh.getLastRow(), 1) + 1;
+    }
+    const row = [month, type, who, o.cause, o.material, o.color, sheets, note, at];
+    sh.getRange(r, 1, 1, row.length).setValues([row]);
+    return { ok: true, item: wasteRec_(row) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function wasteDelete_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = wasteSheet_();
+    const r = wasteFind_(sh, body.id);
+    if (!r) return { ok: true, missing: true };
+    const trash = getSheet_(WASTE_NAME + '-ลบแล้ว', WASTE_HEADER.concat(['deleted_by', 'deleted_at']));
+    trash.getRange('A:A').setNumberFormat('@');
+    trash.getRange('I:I').setNumberFormat('@');
+    trash.appendRow(sh.getRange(r, 1, 1, WASTE_HEADER.length).getValues()[0].concat([body.by || '', new Date()]));
+    sh.deleteRow(r);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 // ================= ข้อมูลให้แดชบอร์ดเวอร์ชั่นเต็มบนเว็บ (dashboard.html) =================
 // ส่งไฟล์ *full_month*.csv ในโฟลเดอร์ Drive ที่แก้ไขหลังวันที่ since (yyyy-MM-dd) เดือนละไฟล์

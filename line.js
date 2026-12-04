@@ -334,3 +334,10 @@
   });
   if (window.matchMedia("(min-width: 900px)").matches) $("#lineAdmin").open = true;
 })();
+
+// โหลดหน้า "งานเสีย" (เผื่อมือถือยังจำ index.html เก่าที่ไม่มี waste.js ในรายการ)
+if (!window.__wasteLoaded) {
+  const s = document.createElement("script");
+  s.src = "waste.js?t=" + Date.now();
+  document.body.appendChild(s);
+}
