@@ -102,16 +102,20 @@
         </div>
         <div id="meStats"><p class="hint">กำลังโหลด…</p></div>
       </section>
+      ${u.lineComm ? `<section class="card"><h2>💰 ค่าคอม Line</h2><div id="meComm"><p class="hint">กำลังโหลด…</p></div>
+        <p class="hint">นับเฉพาะออเดอร์ที่เจ้าของร้านตรวจยอดโอนกับธนาคารแล้ว · ไม่รวมค่าส่งและ VAT · หักยอดคืนเงิน</p></section>` : ""}
       ${u.owner ? `<section class="card me-owner">
         <h2>⭐ สำหรับเจ้าของร้าน</h2>
         <div class="me-seg" role="tablist">
           <button type="button" data-tab="users" class="${ownerTab === "users" ? "on" : ""}">👥 ผู้ใช้</button>
           <button type="button" data-tab="sessions" class="${ownerTab === "sessions" ? "on" : ""}">📱 เครื่องที่ล็อคอิน</button>
           <button type="button" data-tab="log" class="${ownerTab === "log" ? "on" : ""}">📜 บันทึกการใช้งาน</button>
+          <button type="button" data-tab="comm" class="${ownerTab === "comm" ? "on" : ""}">💰 คอม Line</button>
         </div>
         <div id="meOwner"><p class="hint">กำลังโหลด…</p></div>
       </section>` : ""}`;
     loadStats();
+    loadComm();
     if (u.owner) renderOwner();
   }
 
@@ -135,11 +139,22 @@
       ${d.wasteMachineRecorded ? `<p class="hint">บันทึกงานเสียของเครื่องให้ ${num(d.wasteMachineRecorded)} แผ่น</p>` : ""}`;
   }
 
+  function loadComm() {
+    if ($("#meComm") && window.LineComm) window.LineComm.renderCard($("#meComm"), month);
+  }
+
   // ---------------- เจ้าของร้าน ----------------
   async function renderOwner(force) {
     const box = $("#meOwner");
     if (!box) return;
     if (ownerTab === "log") return renderLog();
+    if (ownerTab === "comm") {
+      box.onclick = null;
+      if (window.LineComm) window.LineComm.renderOwner(box, month);
+      else box.innerHTML = `<p class="hint">กำลังโหลด…</p>`;
+      return;
+    }
+    box.onclick = null;
     if (!admin || force) {
       box.innerHTML = `<p class="hint">กำลังโหลด…</p>`;
       try { admin = await get({ action: "admin_list" }); }
@@ -159,7 +174,7 @@
         <li class="${u.active ? "" : "off"}">
           <button type="button" class="me-row" data-user="${u.row}">
             <span class="me-main"><b>${esc(u.name || "(ไม่มีชื่อ)")}</b><span class="muted">${esc(u.email || "ยังไม่ใส่อีเมล")}</span></span>
-            <span class="me-tags">${u.owner ? `<span class="me-badge own">เจ้าของ</span>` : ""}${u.staff ? `<span class="me-badge">${esc(u.staff)}</span>` : ""}${u.active ? "" : `<span class="me-badge off">ปิดสิทธิ์</span>`}</span>
+            <span class="me-tags">${u.owner ? `<span class="me-badge own">เจ้าของ</span>` : ""}${u.lineComm ? `<span class="me-badge">คอม Line</span>` : ""}${u.staff ? `<span class="me-badge">${esc(u.staff)}</span>` : ""}${u.active ? "" : `<span class="me-badge off">ปิดสิทธิ์</span>`}</span>
           </button>
         </li>`).join("")}</ul>
       ${editingUser ? "" : `<button type="button" class="btn ghost full" data-act="newuser">➕ เพิ่มคน</button>`}
@@ -179,6 +194,7 @@
       </select></label>
       <label class="me-check"><input type="checkbox" name="active"${u.active ? " checked" : ""} /> <span>ใช้งานได้ (เข้าแอพได้)</span></label>
       <label class="me-check"><input type="checkbox" name="owner"${u.owner ? " checked" : ""} /> <span>⭐ เจ้าของร้าน (แก้/ลบของทุกคน, จัดการผู้ใช้)</span></label>
+      <label class="me-check"><input type="checkbox" name="lineComm"${u.lineComm ? " checked" : ""} /> <span>💰 ได้ค่าคอม Line (แอดมิน)</span></label>
       <label><span>หมายเหตุ</span><input name="note" value="${esc(u.note)}" /></label>
       <input type="hidden" name="row" value="${u.row || ""}" />
       <div class="me-form-btns">
@@ -233,7 +249,10 @@
 
   // ---------------- เหตุการณ์ ----------------
   view.addEventListener("change", (e) => {
-    if (e.target.id === "meMonth") { month = e.target.value; $("#meStats").innerHTML = `<p class="hint">กำลังโหลด…</p>`; loadStats(); }
+    if (e.target.id === "meMonth") {
+      month = e.target.value; $("#meStats").innerHTML = `<p class="hint">กำลังโหลด…</p>`; loadStats(); loadComm();
+      if (ownerTab === "comm") renderOwner();
+    }
     if (e.target.id === "meLogWho") { logFilter.who = e.target.value; loadLog(); }
   });
   view.addEventListener("input", (e) => {
@@ -246,7 +265,7 @@
     e.preventDefault();
     const f = e.target;
     const u = { row: Number(f.row.value) || 0, email: f.email.value.trim(), name: f.name.value.trim(), staff: f.staff.value,
-      active: f.active.checked, owner: f.owner.checked, note: f.note.value.trim() };
+      active: f.active.checked, owner: f.owner.checked, lineComm: f.lineComm.checked, note: f.note.value.trim() };
     const btn = $("button[type=submit]", f);
     btn.disabled = true; btn.textContent = "กำลังบันทึก…";
     try {
@@ -288,6 +307,14 @@
     }
   });
 
+  // ค่าคอม Line (linecomm.js)
+  if (!window.LineComm) {
+    const sc = document.createElement("script");
+    sc.src = "linecomm.js?t=" + Date.now();
+    sc.onload = () => { if (!view.hidden) { loadComm(); if (ownerTab === "comm") renderOwner(); } };
+    document.body.appendChild(sc);
+  }
+
   // ---------------- สไตล์ ----------------
   const css = `
   .me-view { max-width: 720px; margin: 0 auto; padding: 14px 16px 40px; display: grid; gap: 14px; }
@@ -312,7 +339,8 @@
   .me-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
   .me-chip { font-size: .85rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); }
   .me-owner h2 { margin: 0 0 10px; }
-  .me-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+  .me-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+  @media (min-width: 560px) { .me-seg { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   .me-seg button { font: inherit; font-weight: 600; font-size: .9rem; padding: 10px 4px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; }
   .me-seg button.on { border-color: var(--primary); color: var(--primary); }
   .me-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }

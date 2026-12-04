@@ -66,7 +66,7 @@ function json_(obj) {
 // แท็บ "ผู้ใช้": อีเมล | ชื่อ (ใช้ในทุกบันทึก) | รหัสงานเสีย (staff1/staff2/staff3) | ใช้งานได้ (FALSE = ปิดสิทธิ์)
 // แท็บ "ล็อคอิน": เก็บเฉพาะค่า hash ของ token (ไม่เก็บ token จริง) ลบแถว = บังคับออกจากระบบเครื่องนั้น
 const USERS_NAME = 'ผู้ใช้';
-const USERS_HEADER = ['อีเมล', 'ชื่อ', 'รหัสงานเสีย', 'ใช้งานได้', 'หมายเหตุ', 'สิทธิ์'];
+const USERS_HEADER = ['อีเมล', 'ชื่อ', 'รหัสงานเสีย', 'ใช้งานได้', 'หมายเหตุ', 'สิทธิ์', 'คอม Line'];
 const SESS_NAME = 'ล็อคอิน';
 const SESS_HEADER = ['token_hash', 'อีเมล', 'ชื่อ', 'ล็อคอินเมื่อ', 'อุปกรณ์', 'ใช้ล่าสุด'];
 const LOG_NAME = 'บันทึกการใช้งาน';
@@ -88,6 +88,7 @@ function doGet(e) {
       if (p.action === 'admin_list') return json_(adminList_());
       if (p.action === 'admin_log') return json_(adminLog_(p));
     }
+    if (p.action === 'line_comm') return json_(lineComm_(user, p.month));
     return doGetInner_(e, user);
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -104,6 +105,7 @@ function doPost(e) {
     if (body.action === 'auth_logout') { log_(user, 'ออกจากระบบ', '', '', ''); return json_(authLogout_(body.token)); }
     if (/^admin_/.test(body.action)) {
       if (!user.owner) return json_({ ok: false, error: 'เฉพาะเจ้าของร้าน' });
+      AUDIT_ = {};
       const res = adminPost_(body, user);
       return json_(res);
     }
@@ -152,7 +154,7 @@ function usersMap_() {
       if (!email || !name) return;
       const off = r[3] === false || /^(false|no|ไม่|ปิด)$/i.test(String(r[3]).trim());
       map[email] = { email: email, name: name, staff: String(r[2] || '').trim().toLowerCase(), active: !off,
-        owner: isOwnerRole_(r[5]), row: i + 2 };
+        owner: isOwnerRole_(r[5]), lineComm: r[6] === true || /^(true|ใช่|yes)$/i.test(String(r[6]).trim()), row: i + 2 };
     });
   }
   cache.put('users_v1', JSON.stringify(map), 60); // แก้ชีตแล้วมีผลภายใน 1 นาที
@@ -160,7 +162,7 @@ function usersMap_() {
 }
 
 function authPublic_(u) {
-  return { email: u.email, name: u.name, staff: /^staff[123]$/.test(u.staff) ? u.staff : '', owner: !!u.owner };
+  return { email: u.email, name: u.name, staff: /^staff[123]$/.test(u.staff) ? u.staff : '', owner: !!u.owner, lineComm: !!u.lineComm };
 }
 
 function authRequest_(body) {
@@ -286,7 +288,7 @@ const AUDIT_LABELS = {
   add: 'บันทึกมิเตอร์', trash: 'ลบมิเตอร์ (ไปถังขยะ)', restore: 'กู้คืนมิเตอร์',
   pack_upload: 'อัปใบปะ', pack_done: 'แพ็คเสร็จ', pack_undo: 'ยกเลิกการแพ็ค',
   sales_target: 'ตั้งเป้ายอดขาย', sales_daily: 'อัปยอดรายวัน', sales_upsert: 'อัปยอดขาย',
-  line_save: 'บันทึกออเดอร์ Line', line_delete: 'ลบออเดอร์ Line',
+  line_save: 'บันทึกออเดอร์ Line', line_delete: 'ลบออเดอร์ Line', line_refund: 'บันทึกคืนเงิน Line',
   waste_save: 'บันทึกงานเสีย', waste_delete: 'ลบงานเสีย',
 };
 
@@ -302,9 +304,10 @@ function audit_(user, body, res) {
   else if (a === 'line_save') {
     const o = res.order || body.order || {};
     if (body.order && body.order.id) label = 'แก้ออเดอร์ Line';
-    detail = (o.customer || '') + ' · ' + (o.job || '') + ' ' + (o.qty || '') + ' แผ่น'; after = o;
+    detail = '[' + (o.id || '') + '] ' + (o.customer || '') + ' · ' + (o.job || '') + ' ' + (o.qty || '') + ' แผ่น'; after = Object.assign({}, o); delete after.slipData;
   }
-  else if (a === 'line_delete') detail = AUDIT_.before ? AUDIT_.before.customer + ' · ' + AUDIT_.before.qty + ' แผ่น' : body.id;
+  else if (a === 'line_delete') detail = '[' + body.id + '] ' + (AUDIT_.before ? AUDIT_.before.customer + ' · ' + AUDIT_.before.qty + ' แผ่น' : '');
+  else if (a === 'line_refund') { detail = '[' + body.id + '] ' + (AUDIT_.before ? AUDIT_.before.customer : '') + ' · คืน ' + (Number(body.amount) || 0) + ' บาท · ' + String(body.note || ''); after = { refund: Number(body.amount) || 0, note: body.note || '' }; }
   else if (a === 'waste_save') {
     if (body.merge_into) label = 'รวมงานเสียเข้ารายการเดิม'; else if (body.id) label = 'แก้งานเสีย';
     const o = res.item || body.item || {};
@@ -322,6 +325,7 @@ function adminList_() {
   const users = last < 2 ? [] : sh.getRange(2, 1, last - 1, USERS_HEADER.length).getValues().map((r, i) => ({
     row: i + 2, email: normEmail_(r[0]), name: String(r[1] || '').trim(), staff: String(r[2] || '').trim().toLowerCase(),
     active: !(r[3] === false || /^(false|no|ไม่|ปิด)$/i.test(String(r[3]).trim())), note: String(r[4] || ''), owner: isOwnerRole_(r[5]),
+    lineComm: r[6] === true || /^(true|ใช่|yes)$/i.test(String(r[6]).trim()),
   })).filter(u => u.email || u.name);
   const ss = getSheet_(SESS_NAME, SESS_HEADER);
   const sl = ss.getLastRow();
@@ -371,14 +375,15 @@ function adminPost_(body, me) {
         if (staff && String(rows[i][2]).trim().toLowerCase() === staff && normEmail_(rows[i][0])) return { ok: false, error: staff + ' เป็นของ ' + rows[i][1] + ' อยู่แล้ว' };
       }
       const before = row ? rows[row - 2] : null;
+      if (before) before.length = USERS_HEADER.length;
       const isMe = before && normEmail_(before[0]) === me.email;
       if (isMe && (!u.active || !u.owner)) return { ok: false, error: 'ปิดสิทธิ์หรือถอดสิทธิ์เจ้าของของตัวเองไม่ได้' };
       if (isMe && email !== me.email) return { ok: false, error: 'เปลี่ยนอีเมลของตัวเองไม่ได้ (จะล็อคอินไม่ได้)' };
-      const vals = [email, name, staff, !!u.active, String(u.note || ''), u.owner ? 'เจ้าของ' : ''];
+      const vals = [email, name, staff, !!u.active, String(u.note || ''), u.owner ? 'เจ้าของ' : '', !!u.lineComm];
       if (!row) { row = Math.max(sh.getLastRow(), 1) + 1; }
       sh.getRange(row, 1, 1, vals.length).setValues([vals]);
       CacheService.getScriptCache().remove('users_v1');
-      const obj = v => ({ อีเมล: v[0], ชื่อ: v[1], รหัสงานเสีย: v[2], ใช้งานได้: v[3], หมายเหตุ: v[4], สิทธิ์: v[5] });
+      const obj = v => ({ อีเมล: v[0], ชื่อ: v[1], รหัสงานเสีย: v[2], ใช้งานได้: v[3], หมายเหตุ: v[4], สิทธิ์: v[5], คอมLine: v[6] });
       log_(me, before ? 'แก้ผู้ใช้' : 'เพิ่มผู้ใช้', name + ' · ' + email, before ? obj(before) : '', obj(vals));
       return { ok: true };
     }
@@ -398,6 +403,9 @@ function adminPost_(body, me) {
       }
       return n ? { ok: true } : { ok: false, error: 'ไม่พบเครื่องนี้ (อาจออกไปแล้ว)' };
     }
+    if (body.action === 'admin_line_confirm') return lineConfirm_(body, me);
+    if (body.action === 'admin_line_close') return lineClose_(body, me, true);
+    if (body.action === 'admin_line_reopen') return lineClose_(body, me, false);
     return { ok: false, error: 'unknown action' };
   } finally {
     lock.releaseLock();
@@ -460,6 +468,178 @@ function meStats_(user, month) {
   return { ok: true, month: month, user: me, printed: printed, printedFields: fields, printDays: Object.keys(days).length,
     packed: packed, packedSheets: packedSheets, wasteMine: r2(wasteMine), wasteMachineRecorded: r2(wasteMachineRec),
     wasteRate: printed ? r2(wasteMine / printed * 100) : null, line: { orders: lineN, amount: r2(lineAmt) } };
+}
+
+// ================= ค่าคอม Line (แอดมิน) =================
+// ฐาน = ยอดขาย (ไม่รวมค่าส่งและ VAT) ของออเดอร์ที่ยืนยันยอดโอนแล้ว − ยอดคืนเงิน · คิดขั้นบันไดเฉพาะส่วน
+// [เพดานของช่วง, %] — แก้ที่นี่เมื่อทบทวนช่วงยอดขาย (ทุก 12 เดือน)
+const LINE_COMM_TIERS = [[10000, 1], [25000, 2], [50000, 3], [100000, 4], [null, 5]];
+const LINE_CLOSE_NAME = 'ปิดยอดคอม Line';
+const LINE_CLOSE_HEADER = ['เดือน', 'สถานะ', 'ฐานคอม (บาท)', 'ค่าคอม (บาท)', 'ออเดอร์ที่นับ', 'ออเดอร์รอตรวจ', 'ยอดรอตรวจ', 'คืนเงิน',
+  'รายละเอียด (JSON)', 'ปิดโดย', 'ปิดเมื่อ'];
+const r2_ = n => Math.round((Number(n) || 0) * 100) / 100;
+
+function lineCommCalc_(base) {
+  const rows = [];
+  let prev = 0, total = 0;
+  for (let i = 0; i < LINE_COMM_TIERS.length; i++) {
+    const cap = LINE_COMM_TIERS[i][0], rate = LINE_COMM_TIERS[i][1];
+    const upper = cap == null ? base : Math.min(base, cap);
+    if (upper > prev) {
+      const part = r2_(upper - prev), c = r2_(part * rate / 100);
+      rows.push({ from: prev, to: cap, rate: rate, part: part, comm: c });
+      total += c;
+    }
+    if (cap == null || base <= cap) break;
+    prev = cap;
+  }
+  return { commission: r2_(total), tiers: rows };
+}
+
+function lineClosedMonths_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LINE_CLOSE_NAME);
+  const out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, LINE_CLOSE_HEADER.length).getValues().forEach(r => {
+    if (String(r[1]) !== 'ปิด') return;
+    out[String(r[0])] = { base: Number(r[2]) || 0, commission: Number(r[3]) || 0, orders: Number(r[4]) || 0,
+      by: String(r[9] || ''), at: r[10] ? new Date(r[10]).toISOString() : '' };
+  });
+  return out;
+}
+
+// ยอดโอนที่ควรได้รับของออเดอร์ (ถ้าไม่ได้กรอกยอดโอน = ยอดขาย + VAT + ค่าส่ง)
+const lineExpected_ = o => o.paid != null ? o.paid : r2_(o.amount + o.vat + o.ship);
+
+function lineCommData_(month) {
+  const sh = lineSheet_();
+  const orders = lineRows_(sh).filter(r => r[0]).map(lineRec_).filter(o => o.date.slice(0, 7) === month);
+  let sales = 0, refund = 0, pendN = 0, pendAmt = 0, n = 0;
+  orders.forEach(o => {
+    if (o.pay) { sales += o.amount; refund += Math.min(o.refund, o.amount); n++; }
+    else { pendN++; pendAmt += o.amount; }
+  });
+  const base = Math.max(0, r2_(sales - refund));
+  const calc = lineCommCalc_(base);
+  return { month: month, orders: orders, sales: r2_(sales), refund: r2_(refund), base: base, commission: calc.commission,
+    tiers: calc.tiers, counted: n, pending: pendN, pendingAmount: r2_(pendAmt) };
+}
+
+function lineComm_(user, month) {
+  if (!user.owner && !user.lineComm) return { ok: false, error: 'ไม่มีสิทธิ์ดูค่าคอม Line' };
+  if (!/^\d{4}-\d{2}$/.test(month || '')) month = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM');
+  const d = lineCommData_(month);
+  const closed = lineClosedMonths_()[month] || null;
+  const out = { ok: true, month: month, sales: d.sales, refund: d.refund, base: d.base, commission: d.commission, tiers: d.tiers,
+    counted: d.counted, pending: d.pending, pendingAmount: d.pendingAmount, closed: closed,
+    tiersRule: LINE_COMM_TIERS, expected: {} };
+  // สิ่งที่ควรดู (ไม่ต้องไล่ทีละออเดอร์)
+  const edits = {};
+  const lsh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LOG_NAME);
+  if (lsh && lsh.getLastRow() > 1) {
+    const n = Math.min(lsh.getLastRow() - 1, 8000);
+    lsh.getRange(lsh.getLastRow() - n + 1, 4, n, 2).getValues().forEach(r => {
+      if (String(r[0]) !== 'แก้ออเดอร์ Line') return;
+      const m = String(r[1]).match(/^\[([^\]]+)\]/);
+      if (m) edits[m[1]] = (edits[m[1]] || 0) + 1;
+    });
+  }
+  const deleted = [];
+  const tsh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LINE_NAME + '-ลบแล้ว');
+  if (tsh && tsh.getLastRow() > 1) {
+    tsh.getRange(2, 1, tsh.getLastRow() - 1, LINE_HEADER.length + 2).getValues().forEach(r => {
+      if (!r[0]) return;
+      const o = lineRec_(r.slice(0, LINE_HEADER.length));
+      if (o.date.slice(0, 7) !== month) return;
+      const extra = r.slice(LINE_HEADER.length);
+      deleted.push({ id: o.id, customer: o.customer, amount: o.amount, by: String(extra[0] || r[LINE_HEADER.length - 10] || '') });
+    });
+  }
+  out.edits = edits;
+  out.deleted = deleted;
+  out.orders = d.orders.map(o => Object.assign({}, o, { expected: lineExpected_(o), edits: edits[o.id] || 0 }));
+  if (!user.owner) out.orders.forEach(o => { delete o.slip; });
+  return out;
+}
+
+// เจ้าของร้านยืนยันยอดโอน: items = [{id, method: 'bank'|'manual'|'', ref}]
+function lineConfirm_(body, me) {
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) return { ok: false, error: 'ไม่มีรายการ' };
+  const sh = lineSheet_();
+  const stamp = me.name + ' ' + Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm');
+  let n = 0;
+  items.forEach(it => {
+    const r = lineFind_(sh, it.id);
+    if (!r) return;
+    const method = it.method === 'bank' || it.method === 'manual' ? it.method : '';
+    const before = sh.getRange(r, 18, 1, 3).getValues()[0];
+    sh.getRange(r, 18, 1, 3).setValues([[method, method ? stamp : '', method ? String(it.ref || '').slice(0, 120) : '']]);
+    log_(me, method ? (method === 'bank' ? 'ยืนยันยอดโอน (ตรงกับธนาคาร)' : 'ยืนยันยอดโอน (เจ้าของยืนยันเอง)') : 'ยกเลิกยืนยันยอดโอน',
+      '[' + it.id + '] ' + String(it.ref || ''), before[0] ? { สถานะ: before[0], โดย: before[1], อ้างอิง: before[2] } : '', '');
+    n++;
+  });
+  return { ok: true, count: n };
+}
+
+// ปิดยอด (open=true) / เปิดใหม่ (open=false)
+function lineClose_(body, me, close) {
+  const month = String(body.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return { ok: false, error: 'เดือนไม่ถูกต้อง' };
+  const sh = getSheet_(LINE_CLOSE_NAME, LINE_CLOSE_HEADER);
+  const last = sh.getLastRow();
+  let row = 0;
+  if (last >= 2) sh.getRange(2, 1, last - 1, 1).getValues().forEach((r, i) => { if (String(r[0]) === month) row = i + 2; });
+  if (!close) {
+    if (!row) return { ok: false, error: 'เดือนนี้ยังไม่ได้ปิดยอด' };
+    sh.getRange(row, 2).setValue('เปิด');
+    log_(me, 'เปิดยอดคอม Line ใหม่', month, '', '');
+    return { ok: true };
+  }
+  const d = lineCommData_(month);
+  const vals = [month, 'ปิด', d.base, d.commission, d.counted, d.pending, d.pendingAmount, d.refund,
+    JSON.stringify({ sales: d.sales, tiers: d.tiers }), me.name, new Date()];
+  if (!row) row = Math.max(last, 1) + 1;
+  sh.getRange(row, 1).setNumberFormat('@');
+  sh.getRange(row, 1, 1, vals.length).setValues([vals]);
+  log_(me, 'ปิดยอดคอม Line', month + ' · ฐาน ' + d.base + ' · คอม ' + d.commission, '', { base: d.base, commission: d.commission, counted: d.counted, pending: d.pending });
+  return { ok: true, base: d.base, commission: d.commission };
+}
+
+function lineRefund_(body) {
+  const amt = r2_(body.amount);
+  if (!(amt >= 0)) return { ok: false, error: 'ยอดคืนเงินไม่ถูกต้อง' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = lineSheet_();
+    const r = lineFind_(sh, body.id);
+    if (!r) return { ok: false, error: 'ไม่พบออเดอร์นี้' };
+    const o = lineRec_(sh.getRange(r, 1, 1, LINE_HEADER.length).getValues()[0]);
+    const owner = !!(body.user && body.user.owner);
+    if (body.user && !canTouch_(body.user, o.by)) return { ok: false, error: 'บันทึกคืนเงินได้เฉพาะออเดอร์ที่ตัวเองกรอก' };
+    if (lineClosedMonths_()[o.date.slice(0, 7)] && !owner) return { ok: false, error: 'เดือนนี้ปิดยอดแล้ว แก้ได้เฉพาะเจ้าของร้าน' };
+    if (amt > r2_(o.amount + o.vat + o.ship)) return { ok: false, error: 'คืนเงินเกินยอดที่ลูกค้าจ่าย' };
+    AUDIT_.before = o;
+    const note = amt ? [String(body.note || '').trim().slice(0, 200), body.by || '', Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm')].filter(Boolean).join(' · ') : '';
+    sh.getRange(r, 21, 1, 2).setValues([[amt || '', note]]);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// สลิปเก็บในโฟลเดอร์ "สลิป Line" ของ Drive เจ้าของสคริปต์ (ไม่แชร์) · คืนลิงก์ไฟล์
+function lineSaveSlip_(dataUrl, id, date, customer) {
+  const m = String(dataUrl).match(/^data:(image\/(jpeg|png|webp));base64,(.+)$/);
+  if (!m) throw 'ไฟล์ไม่ใช่รูป';
+  const bytes = Utilities.base64Decode(m[3]);
+  if (bytes.length > 3 * 1024 * 1024) throw 'รูปใหญ่เกิน 3MB';
+  const it = DriveApp.getFoldersByName('สลิป Line');
+  const folder = it.hasNext() ? it.next() : DriveApp.createFolder('สลิป Line');
+  const name = date + '_' + String(customer || '').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) + '_' + id + '.' + (m[2] === 'jpeg' ? 'jpg' : m[2]);
+  const file = folder.createFile(Utilities.newBlob(bytes, m[1], name));
+  return file.getUrl();
 }
 
 function doGetInner_(e, user) {
@@ -532,6 +712,7 @@ function doPostInner_(body, user) {
     if (body.action === 'sales_daily') return json_(salesDaily_(body));
     if (body.action === 'line_save') return json_(lineSave_(body));
     if (body.action === 'line_delete') return json_(lineDelete_(body));
+    if (body.action === 'line_refund') return json_(lineRefund_(body));
     if (body.action === 'waste_save') return json_(wasteSave_(body));
     if (body.action === 'waste_delete') return json_(wasteDelete_(body));
 
@@ -902,11 +1083,14 @@ function salesDaily_(body) {
 // ยอดขาย = จำนวนแผ่น × ราคาต่อหน่วย (ไม่รวมค่าส่ง เหมือน Shopee/TikTok)
 const LINE_NAME = 'ออเดอร์ไลน์';
 const LINE_HEADER = ['รหัส', 'วันที่', 'ลูกค้า', 'งาน', 'ประเภทสติกเกอร์', 'จำนวนแผ่น', 'ราคาต่อหน่วย', 'ค่าส่ง',
-  'ยอดขาย (ไม่รวมค่าส่ง)', 'รวมค่าส่ง', 'บันทึกโดย', 'บันทึกเมื่อ', 'แผ่นแถม'];
+  'ยอดขาย (ไม่รวมค่าส่ง)', 'รวมค่าส่ง', 'บันทึกโดย', 'บันทึกเมื่อ', 'แผ่นแถม',
+  'VAT', 'ยอดโอน', 'เวลาโอน', 'สลิป', 'สถานะเงิน', 'ยืนยันโดย', 'อ้างอิงธนาคาร', 'คืนเงิน', 'รายละเอียดคืนเงิน', 'สร้างเมื่อ'];
+// สถานะเงิน: '' = รอตรวจยอดโอน · bank = ตรงกับ statement ธนาคาร · manual = เจ้าของร้านยืนยันเอง
 
 function lineSheet_() {
   const sh = getSheet_(LINE_NAME, LINE_HEADER);
   sh.getRange('A:B').setNumberFormat('@'); // วันที่เก็บเป็นข้อความ 2026-11-24
+  sh.getRange('P:P').setNumberFormat('@'); // เวลาโอน 2026-11-24 14:05
   if (sh.getLastColumn() < LINE_HEADER.length) {
     sh.getRange(1, 1, 1, LINE_HEADER.length).setValues([LINE_HEADER]).setFontWeight('bold');
   }
@@ -923,7 +1107,10 @@ function lineRec_(r) {
   const d = r[1] instanceof Date ? Utilities.formatDate(r[1], 'Asia/Bangkok', 'yyyy-MM-dd') : String(r[1]);
   return { id: String(r[0]), date: d, customer: String(r[2]), job: String(r[3]), type: String(r[4]),
     qty: Number(r[5]) || 0, unit: Number(r[6]) || 0, ship: Number(r[7]) || 0, amount: Number(r[8]) || 0, total: Number(r[9]) || 0,
-    by: String(r[10] || ''), at: r[11] ? new Date(r[11]).toISOString() : '', free: Number(r[12]) || 0 };
+    by: String(r[10] || ''), at: r[11] ? new Date(r[11]).toISOString() : '', free: Number(r[12]) || 0,
+    vat: Number(r[13]) || 0, paid: r[14] === '' || r[14] == null ? null : Number(r[14]), paidAt: r[15] instanceof Date ? Utilities.formatDate(r[15], 'Asia/Bangkok', 'yyyy-MM-dd HH:mm') : String(r[15] || ''),
+    slip: String(r[16] || ''), pay: String(r[17] || ''), payBy: String(r[18] || ''), payRef: String(r[19] || ''),
+    refund: Number(r[20]) || 0, refundNote: String(r[21] || ''), created: r[22] ? new Date(r[22]).toISOString() : (r[11] ? new Date(r[11]).toISOString() : '') };
 }
 
 function lineTotals_() {
@@ -957,7 +1144,7 @@ function lineList_(month) {
     if (o.type && o.job) prices[o.job + '|' + o.type] = o.unit; // ราคาล่าสุดของประเภทนี้
   });
   const byDate = obj => Object.keys(obj).sort((a, b) => obj[a] < obj[b] ? 1 : -1);
-  return { ok: true, month: month || '',
+  return { ok: true, month: month || '', closed: lineClosedMonths_(),
     orders: rows.filter(o => !month || o.date.slice(0, 7) === month),
     customers: byDate(customers).slice(0, 300), types: byDate(types).slice(0, 200), prices: prices };
 }
@@ -973,24 +1160,47 @@ function lineSave_(body) {
   if (!(unit >= 0)) return { ok: false, error: 'ราคาต่อหน่วยไม่ถูกต้อง' };
   if (!(free >= 0)) return { ok: false, error: 'จำนวนแผ่นแถมไม่ถูกต้อง' };
   const amount = Math.round(qty * unit * 100) / 100;
+  const vat = Math.max(0, Math.round((Number(o.vat) || 0) * 100) / 100);
+  const paid = o.paid === '' || o.paid == null ? '' : Math.round(Number(o.paid) * 100) / 100;
+  if (paid !== '' && !(paid >= 0)) return { ok: false, error: 'ยอดโอนไม่ถูกต้อง' };
+  const paidAt = String(o.paidAt || '').replace('T', ' ').slice(0, 16);
+  if (paidAt && !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(paidAt)) return { ok: false, error: 'เวลาโอนไม่ถูกต้อง' };
+  const owner = !!(body.user && body.user.owner);
+  const closed = lineClosedMonths_();
+  if (closed[date.slice(0, 7)] && !owner) return { ok: false, error: 'เดือนนี้ปิดยอดแล้ว แก้ได้เฉพาะเจ้าของร้าน' };
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
     const sh = lineSheet_();
-    const id = o.id ? String(o.id) : 'L' + Date.now();
+    const id = o.id ? String(o.id) : 'L' + Date.now() + Math.random().toString(36).slice(2, 6); // กันรหัสซ้ำเมื่อบันทึกพร้อมกัน
     const row = [id, date, String(o.customer).trim(), o.job, String(o.type || '').trim(), qty, unit, ship, amount,
-      Math.round((amount + ship) * 100) / 100, body.by || '', new Date(), free];
+      Math.round((amount + ship) * 100) / 100, body.by || '', new Date(), free,
+      vat, paid, paidAt, '', '', '', '', '', '', new Date()];
+    let r = 0;
     if (o.id) {
-      const r = lineFind_(sh, o.id);
+      r = lineFind_(sh, o.id);
       if (!r) return { ok: false, error: 'ไม่พบออเดอร์นี้ (อาจถูกลบไปแล้ว)' };
       const old = sh.getRange(r, 1, 1, LINE_HEADER.length).getValues()[0];
       if (body.user && !canTouch_(body.user, old[10])) return { ok: false, error: 'แก้ได้เฉพาะออเดอร์ที่ตัวเองกรอก (กรอกโดย ' + old[10] + ')' };
-      AUDIT_.before = lineRec_(old);
+      const oldRec = lineRec_(old);
+      if (closed[oldRec.date.slice(0, 7)] && !owner) return { ok: false, error: 'เดือนนี้ปิดยอดแล้ว แก้ได้เฉพาะเจ้าของร้าน' };
+      AUDIT_.before = oldRec;
       if (old[10]) row[10] = old[10]; // คนกรอกเดิม (คนแก้อยู่ในบันทึกการใช้งาน)
-      sh.getRange(r, 1, 1, row.length).setValues([row]);
+      row[16] = old[16];               // สลิปเดิม
+      row[20] = old[20]; row[21] = old[21]; // คืนเงิน
+      row[22] = old[22] || old[11];    // สร้างเมื่อ
+      // ยืนยันยอดโอนแล้ว: ถ้าตัวเลขเงิน/วันที่เปลี่ยน ต้องตรวจใหม่ (เจ้าของร้านแก้ = คงสถานะไว้)
+      const moneyChanged = oldRec.amount !== amount || oldRec.ship !== ship || oldRec.vat !== vat ||
+        String(oldRec.paid == null ? '' : oldRec.paid) !== String(paid) || oldRec.paidAt !== paidAt || oldRec.date !== date;
+      if (old[17] && (owner || !moneyChanged)) { row[17] = old[17]; row[18] = old[18]; row[19] = old[19]; }
     } else {
-      sh.appendRow(row);
+      r = Math.max(sh.getLastRow(), 1) + 1;
     }
+    if (o.slipData) {
+      try { row[16] = lineSaveSlip_(o.slipData, id, date, o.customer); }
+      catch (err) { return { ok: false, error: 'อัปโหลดสลิปไม่สำเร็จ: ' + err }; }
+    }
+    sh.getRange(r, 1, 1, row.length).setValues([row]);
     return { ok: true, order: lineRec_(row) };
   } finally {
     lock.releaseLock();
@@ -1015,6 +1225,7 @@ function lineDelete_(body) {
     const old = sh.getRange(r, 1, 1, LINE_HEADER.length).getValues()[0];
     if (body.user && !canTouch_(body.user, old[10])) return { ok: false, error: 'ลบได้เฉพาะออเดอร์ที่ตัวเองกรอก (กรอกโดย ' + old[10] + ')' };
     AUDIT_.before = lineRec_(old);
+    if (lineClosedMonths_()[AUDIT_.before.date.slice(0, 7)] && !(body.user && body.user.owner)) return { ok: false, error: 'เดือนนี้ปิดยอดแล้ว ลบได้เฉพาะเจ้าของร้าน' };
     // เก็บสำเนาไว้ในถังขยะของออเดอร์ไลน์ก่อนลบ
     const trash = getSheet_(LINE_NAME + '-ลบแล้ว', LINE_HEADER.concat(['ลบโดย', 'ลบเมื่อ']));
     trash.appendRow(sh.getRange(r, 1, 1, LINE_HEADER.length).getValues()[0].concat([body.by || '', new Date()]));

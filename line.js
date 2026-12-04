@@ -22,6 +22,12 @@
   let loadedMonth = "";
   let unitTouched = false;
   let shipTouched = false;
+  let paidTouched = false;
+  let slipData = "";    // รูปสลิป (data URL ย่อแล้ว) ที่จะอัปพร้อมออเดอร์
+  let closedMonths = {};
+  const VAT = Number(CFG.LINE_VAT_RATE) || 0;
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const isOwner = () => !!(window.AUTH && window.AUTH.isOwner && window.AUTH.isOwner());
 
   function toast(msg) {
     const el = $("#toast");
@@ -66,6 +72,7 @@
       if (($("#lineMonth").value || month) !== month) return;
       orders = data.orders;
       prices = data.prices || {};
+      closedMonths = data.closed || {};
       loadedMonth = month;
       $("#lineCustomers").innerHTML = (data.customers || []).map((c) => `<option value="${esc(c)}"></option>`).join("");
       $("#lineTypes").innerHTML = (data.types || []).filter((t) => !MATS.includes(t)).map((c) => `<option value="${esc(c)}"></option>`).join("");
@@ -96,17 +103,22 @@
     const freeAll = list.reduce((a, o) => a + (o.free || 0), 0);
     $("#lineExport").disabled = !list.length;
     if (!list.length) { box.innerHTML = `<p class="hint">ยังไม่มีออเดอร์ Line ของ${esc(label($("#lineMonth").value))}</p>`; return; }
+    const closed = closedMonths[$("#lineMonth").value];
+    const pend = list.filter((o) => !o.pay).length;
     box.innerHTML = `
+      ${closed ? `<p class="line-closed">🔒 ปิดยอดคอมเดือนนี้แล้ว (โดย ${esc(closed.by)}) · แก้ได้เฉพาะเจ้าของร้าน</p>` : ""}
       <div class="line-total">
         <div><b>${money(sales)}</b><span>ยอดขาย ${list.length} ออเดอร์</span></div>
         <div><b>${sheets.A5.toLocaleString("th-TH")} / ${sheets.A3.toLocaleString("th-TH")}</b><span>แผ่น A5 / A3${freeAll ? ` (รวมแถม ${freeAll})` : ""}</span></div>
         <div><b>${money(ship)}</b><span>ค่าส่ง (ไม่นับในยอด)</span></div>
       </div>
-      <ul class="line-list">${list.map((o) => { const can = !window.AUTH || window.AUTH.canTouch(o.by); return `
+      <p class="line-paystat">✅ ตรวจยอดโอนแล้ว ${list.length - pend} · ⏳ รอตรวจ ${pend} <span class="muted">(เจ้าของร้านตรวจกับ statement ธนาคาร)</span></p>
+      <ul class="line-list">${list.map((o) => { const can = (!window.AUTH || window.AUTH.canTouch(o.by)) && (!closed || isOwner()); return `
         <li class="${editing === o.id ? "editing" : ""}">
           <${can ? `button type="button" data-edit="${esc(o.id)}" title="แตะเพื่อแก้ไข"` : `div title="กรอกโดย ${esc(o.by)} (แก้ได้เฉพาะคนกรอกหรือเจ้าของร้าน)"`} class="line-row">
             <span class="line-date">${esc(dayLabel(o.date))}</span>
-            <span class="line-main"><b>${esc(o.customer)}</b><span class="muted">${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}${o.ship ? ` · ส่ง ${money(o.ship)}` : ""}${o.by ? ` · โดย ${esc(o.by)}` : ""}</span></span>
+            <span class="line-main"><b>${esc(o.customer)}</b><span class="muted">${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}${o.ship ? ` · ส่ง ${money(o.ship)}` : ""}${o.by ? ` · โดย ${esc(o.by)}` : ""}</span>
+              <span class="line-badges">${o.pay ? `<i class="ok">✅ ตรวจยอดโอนแล้ว</i>` : `<i class="wait">⏳ รอตรวจยอดโอน</i>`}${o.slip ? `<i>🧾 มีสลิป</i>` : ""}${o.paid != null && Math.abs(o.paid - r2(o.amount + (o.vat || 0) + o.ship)) > 0.009 ? `<i class="warn">โอน ${money(o.paid)}</i>` : ""}${o.refund ? `<i class="warn">↩️ คืน ${money(o.refund)}</i>` : ""}</span></span>
             <span class="line-amt">${money(o.amount)}</span>
           </${can ? "button" : "div"}>
           ${can ? `<button type="button" class="line-del" data-del="${esc(o.id)}" aria-label="ลบ">✕</button>` : `<span class="line-del" aria-hidden="true"></span>`}
@@ -148,9 +160,16 @@
   function renderSum() {
     const qty = num($("#lineQty").value), unit = num($("#lineUnit").value), ship = num($("#lineShip").value) || 0, free = num($("#lineFree").value) || 0;
     const amt = qty > 0 && unit >= 0 ? qty * unit : 0;
+    const vat = r2(amt * VAT);
+    const due = r2(amt + vat + ship);
     $("#lineSum").innerHTML = amt || ship
-      ? `ยอดขาย <b>${money(amt)}</b>${ship ? ` + ค่าส่ง ${money(ship)} = ลูกค้าจ่าย <b>${money(amt + ship)}</b>` : ""}${free ? `<br>🎁 แถม ${free} แผ่น (ไม่คิดเงิน) · ส่งทั้งหมด ${qty + free} แผ่น` : ""}`
+      ? `ยอดขาย <b>${money(amt)}</b>${vat ? ` + VAT ${money(vat)}` : ""}${ship ? ` + ค่าส่ง ${money(ship)}` : ""}${vat || ship ? ` = ลูกค้าจ่าย <b>${money(due)}</b>` : ""}${free ? `<br>🎁 แถม ${free} แผ่น (ไม่คิดเงิน) · ส่งทั้งหมด ${qty + free} แผ่น` : ""}`
       : "";
+    if ($("#linePaid") && !paidTouched) $("#linePaid").value = due ? due : "";
+    if ($("#linePaid")) {
+      const p = num($("#linePaid").value);
+      $("#linePaidNote").textContent = $("#linePaid").value !== "" && due && Math.abs(p - due) > 0.009 ? `⚠️ ไม่ตรงกับยอดที่ต้องจ่าย ${money(due)}` : "";
+    }
   }
 
   // ราคาต่อหน่วยอัตโนมัติ (แก้เองได้ แก้แล้วจะไม่ทับ):
@@ -196,6 +215,10 @@
     editing = null;
     unitTouched = false;
     shipTouched = false;
+    paidTouched = false;
+    setSlip("");
+    if ($("#linePaidAt")) $("#linePaidAt").value = nowLocal();
+    if ($("#lineRefund")) $("#lineRefund").hidden = true;
     $("#lineSave").textContent = "บันทึกออเดอร์";
     $("#lineCancel").hidden = true;
     $("#lineRateNote").textContent = "";
@@ -214,6 +237,12 @@
     $("#lineUnit").value = o.unit;
     $("#lineShip").value = o.ship || "";
     $("#lineDate").value = o.date;
+    paidTouched = o.paid != null;
+    $("#linePaid").value = o.paid != null ? o.paid : "";
+    $("#linePaidAt").value = o.paidAt ? o.paidAt.replace(" ", "T") : "";
+    setSlip("", o.slip);
+    $("#lineRefund").hidden = false;
+    $("#lineRefund").textContent = o.refund ? `↩️ คืนเงินแล้ว ${money(o.refund)} (แก้)` : "↩️ บันทึกคืนเงิน";
     unitTouched = true; shipTouched = true; // ออเดอร์เก่า: คงราคาเดิมไว้ จนกว่าจะกด "ใช้ราคาตามเรท"
     suggestUnit();
     $("#lineSave").textContent = "บันทึกการแก้ไข";
@@ -235,10 +264,15 @@
       free: num($("#lineFree").value) || 0,
       unit: num($("#lineUnit").value),
       ship: num($("#lineShip").value) || 0,
+      paid: $("#linePaid").value === "" ? "" : num($("#linePaid").value),
+      paidAt: $("#linePaidAt").value || "",
     };
+    order.vat = r2(order.qty * order.unit * VAT);
+    if (slipData) order.slipData = slipData;
     if (!order.job) { toast("เลือกงาน A5 หรือ A3"); return; }
     if (!order.type) { toast("เลือกประเภทสติกเกอร์"); return; }
     if (!(order.qty > 0) || !(order.unit >= 0) || !(order.free >= 0)) { toast("ใส่จำนวนแผ่นและราคาให้ถูกต้อง"); return; }
+    if (order.paid !== "" && !(order.paid >= 0)) { toast("ยอดโอนไม่ถูกต้อง"); return; }
     const btn = $("#lineSave");
     btn.disabled = true;
     const was = btn.textContent;
@@ -301,10 +335,11 @@
     const tq = list.reduce((a, o) => a + o.qty, 0), tg = Math.round(list.reduce((a, o) => a + o.amount, 0) * 100) / 100;
     dash.push(["", "", "", "", "Line Subtotal", tq, tg, 0, tg]);
     // แผ่น 2: รายละเอียดครบทุกช่อง
-    const detail = [["วันที่", "ลูกค้า", "งาน", "ประเภทสติกเกอร์", "จำนวนแผ่น (คิดเงิน)", "แถม (แผ่น)", "ราคาต่อหน่วย", "ยอดขาย (ไม่รวมค่าส่ง)", "ค่าส่ง", "รวมค่าส่ง", "บันทึกโดย"]];
-    list.forEach((o) => detail.push([o.date, o.customer, o.job, o.type, o.qty, o.free || 0, o.unit, o.amount, o.ship, o.total, o.by]));
+    const detail = [["วันที่", "ลูกค้า", "งาน", "ประเภทสติกเกอร์", "จำนวนแผ่น (คิดเงิน)", "แถม (แผ่น)", "ราคาต่อหน่วย", "ยอดขาย (ไม่รวมค่าส่ง)", "ค่าส่ง", "รวมค่าส่ง", "บันทึกโดย", "ยอดโอน", "เวลาโอน", "ตรวจยอดโอน", "คืนเงิน"]];
+    list.forEach((o) => detail.push([o.date, o.customer, o.job, o.type, o.qty, o.free || 0, o.unit, o.amount, o.ship, o.total, o.by,
+      o.paid != null ? o.paid : "", o.paidAt || "", o.pay === "bank" ? "ตรงกับธนาคาร" : o.pay === "manual" ? "เจ้าของยืนยัน" : "รอตรวจ", o.refund || ""]));
     const ts = Math.round(list.reduce((a, o) => a + o.ship, 0) * 100) / 100;
-    detail.push(["รวม", "", "", "", tq, list.reduce((a, o) => a + (o.free || 0), 0), "", tg, ts, Math.round((tg + ts) * 100) / 100, ""]);
+    detail.push(["รวม", "", "", "", tq, list.reduce((a, o) => a + (o.free || 0), 0), "", tg, ts, Math.round((tg + ts) * 100) / 100, "", "", "", "", ""]);
     const wb = X.utils.book_new();
     const s1 = X.utils.aoa_to_sheet(dash);
     s1["!cols"] = [8, 16, 18, 22, 8, 10, 10, 6, 10].map((w) => ({ wch: w }));
@@ -315,7 +350,122 @@
     X.writeFile(wb, `line_orders_${month}.xlsx`);
   }
 
+  // ---------------- การโอนเงิน + สลิป (สร้างจาก JS: index.html ในมือถืออาจเป็นไฟล์เก่า) ----------------
+  function nowLocal() { const d = new Date(); return `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+  function buildPay() {
+    if ($("#linePay")) return;
+    const shipLabel = $("#lineShip").closest("label");
+    const box = document.createElement("div");
+    box.className = "line-wide line-pay";
+    box.id = "linePay";
+    box.innerHTML = `
+      <span class="line-label">💸 การโอนเงิน <span class="muted">(ใช้ตรวจกับยอดเข้าธนาคาร)</span></span>
+      <div class="line-pay-grid">
+        <label><span>ลูกค้าโอนมา (บาท)</span><input id="linePaid" type="number" inputmode="decimal" min="0" step="0.01" /></label>
+        <label><span>เวลาโอน (ตามสลิป)</span><input id="linePaidAt" type="datetime-local" /></label>
+      </div>
+      <p class="line-paynote" id="linePaidNote"></p>
+      <label class="btn ghost full file-btn line-slip-btn">📎 แนบสลิป (ถ่ายรูป/เลือกรูป)<input type="file" id="lineSlip" accept="image/*" hidden /></label>
+      <p class="hint" id="lineSlipInfo"></p>`;
+    shipLabel.parentNode.insertBefore(box, $("#lineRateNote"));
+    const refund = document.createElement("button");
+    refund.type = "button";
+    refund.className = "btn ghost";
+    refund.id = "lineRefund";
+    refund.hidden = true;
+    refund.textContent = "↩️ บันทึกคืนเงิน";
+    $("#lineCancel").parentNode.insertBefore(refund, $("#lineCancel"));
+    $("#linePaid").addEventListener("input", () => { paidTouched = $("#linePaid").value !== ""; renderSum(); });
+    $("#lineSlip").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      try { setSlip(await shrink(f)); } catch { toast("อ่านรูปสลิปไม่ได้"); }
+    });
+    refund.addEventListener("click", refundDialog);
+  }
+  function setSlip(data, existing) {
+    slipData = data || "";
+    const info = $("#lineSlipInfo");
+    if (!info) return;
+    info.innerHTML = slipData ? `✅ แนบสลิปแล้ว (${Math.round((slipData.length * 3) / 4 / 1024)} KB) <button type="button" class="btn small ghost" id="lineSlipClear">เอาออก</button>`
+      : existing ? `🧾 มีสลิปแล้ว · แนบใหม่เพื่อเปลี่ยน` : "";
+    const c = $("#lineSlipClear");
+    if (c) c.onclick = () => setSlip("", existing);
+  }
+  // ย่อรูปเหลือด้านยาว 1400px JPEG (สลิปอ่านออก ไฟล์เล็ก)
+  function shrink(file) {
+    return new Promise((ok, fail) => {
+      const img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, 1400 / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(img.src);
+        ok(c.toDataURL("image/jpeg", 0.8));
+      };
+      img.onerror = fail;
+      img.src = URL.createObjectURL(file);
+    });
+  }
+  function refundDialog() {
+    const o = orders.find((x) => x.id === editing);
+    if (!o) return;
+    const d = document.createElement("dialog");
+    d.className = "line-dlg";
+    d.innerHTML = `<form class="dialog-body" method="dialog">
+      <h2>↩️ คืนเงินให้ลูกค้า</h2>
+      <p class="muted">${esc(o.customer)} · ยอดขาย ${money(o.amount)}${o.ship ? ` + ส่ง ${money(o.ship)}` : ""}</p>
+      <label><span>คืนเงิน (บาท) · ใส่ 0 = ยกเลิกการคืนเงิน</span><input name="amt" type="number" inputmode="decimal" min="0" step="0.01" value="${o.refund || ""}" /></label>
+      <label><span>เหตุผล</span><input name="note" placeholder="เช่น พิมพ์ผิด ลูกค้าขอคืน" /></label>
+      <p class="hint">ยอดคืนเงินจะถูกหักออกจากฐานค่าคอม และบันทึกในบันทึกการใช้งาน</p>
+      <div class="dialog-actions"><button class="btn ghost" value="">ยกเลิก</button><button class="btn primary" value="ok">บันทึก</button></div>
+    </form>`;
+    document.body.appendChild(d);
+    d.addEventListener("close", async () => {
+      const ok = d.returnValue === "ok";
+      const amt = num(d.querySelector("[name=amt]").value), note = d.querySelector("[name=note]").value.trim();
+      d.remove();
+      if (!ok) return;
+      if (!(amt >= 0)) return toast("ยอดคืนเงินไม่ถูกต้อง");
+      try {
+        await post({ action: "line_refund", id: o.id, amount: amt, note });
+        toast(amt ? `บันทึกคืนเงิน ${money(amt)} แล้ว` : "ยกเลิกการคืนเงินแล้ว");
+        resetForm(true);
+        await load();
+      } catch (err) { toast("บันทึกไม่สำเร็จ: " + err.message); }
+    });
+    d.showModal();
+  }
+  const css = document.createElement("style");
+  css.textContent = `
+    .line-pay { display: grid; gap: 8px; padding: 12px; border-radius: 14px; background: var(--bg); }
+    .line-pay-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px; }
+    .line-pay-grid label { display: grid; gap: 4px; }
+    .line-pay-grid input { min-width: 0; width: 100%; }
+    .line-paynote { margin: 0; color: var(--danger); font-size: .9rem; min-height: 0; }
+    .line-paynote:empty { display: none; }
+    .line-slip-btn { height: auto; min-height: 48px; }
+    #lineSlipInfo { margin: 0; }
+    #lineSlipInfo:empty { display: none; }
+    .line-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+    .line-badges i { font-style: normal; font-size: .76rem; padding: 1px 7px; border-radius: 999px; background: var(--bg); color: var(--muted); white-space: nowrap; }
+    .line-badges i.ok { color: var(--ok); }
+    .line-badges i.wait { color: #a76b00; }
+    .line-badges i.warn { color: var(--danger); }
+    .line-paystat { margin: 6px 0 10px; font-size: .92rem; }
+    .line-closed { margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: #fff4cc; color: #5c4400; }
+    .line-dlg { border: 0; border-radius: 20px; padding: 0; width: min(400px, calc(100vw - 32px)); background: var(--surface); color: var(--text); }
+    .line-dlg::backdrop { background: rgba(0,0,0,.45); }
+    .line-dlg label { display: grid; gap: 4px; margin-bottom: 10px; }
+    .line-dlg input { font: inherit; font-size: 1.05rem; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
+    @media (max-width: 380px) { .line-pay-grid { grid-template-columns: 1fr; } }
+  `;
+  document.head.appendChild(css);
+
   // ---------------- init ----------------
+  buildPay();
   renderMonths();
   renderTypes();
   resetForm();
