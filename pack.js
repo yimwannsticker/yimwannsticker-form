@@ -13,8 +13,10 @@
   const timeTH = (iso) => (iso ? new Date(iso).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
   const sameDay = (iso, d) => iso && new Date(iso).toDateString() === d.toDateString();
 
-  let employee = "";
-  try { employee = JSON.parse(localStorage.getItem(LS_EMP)) || JSON.parse(localStorage.getItem("meter_employee_v1")) || ""; } catch {}
+  // คนแพ็ค = บัญชีที่ล็อคอินอยู่
+  const authName = () => (window.AUTH && window.AUTH.name()) || "";
+  let employee = authName();
+  window.addEventListener("authchange", () => { employee = authName(); renderEmployees(); renderProgress(); });
   let orders = [];       // จากชีต
   let loadedAt = 0;
   let current = null;    // ออเดอร์ที่กำลังเช็ค
@@ -80,20 +82,11 @@
   // ---------------- employee ----------------
   function renderEmployees() {
     const box = $("#packEmployeeList");
-    box.innerHTML = "";
-    (CFG.PACKERS || CFG.EMPLOYEES).forEach((name) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "emp" + (name === employee ? " selected" : "");
-      b.textContent = name;
-      b.addEventListener("click", () => {
-        employee = name;
-        try { localStorage.setItem(LS_EMP, JSON.stringify(name)); } catch {}
-        renderEmployees();
-        renderProgress();
-      });
-      box.appendChild(b);
-    });
+    const h = box.parentElement && box.parentElement.querySelector("h2");
+    if (h) h.textContent = "คนแพ็ค";
+    box.innerHTML = employee
+      ? `<span class="emp selected" aria-disabled="true">👤 ${esc(employee)}</span><span class="hint">${window.AUTH && window.AUTH.legacy ? "ชื่อที่เครื่องนี้เลือกไว้" : "ตามบัญชีที่ล็อคอินอยู่"}</span>`
+      : `<span class="hint">ล็อคอินก่อนถึงจะเช็คแพ็คได้</span>`;
   }
 
   function needEmployee() {
@@ -103,7 +96,7 @@
     void box.offsetWidth;
     box.classList.add("shake");
     box.scrollIntoView({ behavior: "smooth", block: "center" });
-    toast("เลือกชื่อคนแพ็คก่อน");
+    toast("ล็อคอินก่อน");
     return true;
   }
 

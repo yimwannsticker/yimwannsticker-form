@@ -46,7 +46,10 @@
 
   // ---------------- state ----------------
   let draft = load(LS.draft, {}); // { key: [numbers] }
-  let employee = load(LS.employee, "");
+  // ชื่อคนบันทึก = บัญชีที่ล็อคอินอยู่ (เลือกชื่อเองไม่ได้แล้ว)
+  const authName = () => (window.AUTH && window.AUTH.name()) || "";
+  let employee = authName();
+  window.addEventListener("authchange", () => { employee = authName(); renderEmployees(); });
   let records = load(LS.records, []);
 
   function emptyDraft() {
@@ -97,19 +100,11 @@
   // ---------------- employee ----------------
   function renderEmployees() {
     const box = $("#employeeList");
-    box.innerHTML = "";
-    CFG.EMPLOYEES.forEach((name) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "emp" + (name === employee ? " selected" : "");
-      b.textContent = name;
-      b.addEventListener("click", () => {
-        employee = name;
-        save(LS.employee, employee);
-        renderEmployees();
-      });
-      box.appendChild(b);
-    });
+    const h = box.parentElement && box.parentElement.querySelector("h2");
+    if (h) h.innerHTML = `<span class="step-no">1</span> บันทึกในชื่อ`;
+    box.innerHTML = employee
+      ? `<span class="emp selected" aria-disabled="true">👤 ${employee.replace(/[<>&]/g, "")}</span><span class="hint">${window.AUTH && window.AUTH.legacy ? "ชื่อที่เครื่องนี้เลือกไว้" : "ตามบัญชีที่ล็อคอินอยู่"}</span>`
+      : `<span class="hint">ล็อคอินก่อนถึงจะบันทึกได้</span>`;
   }
 
   // ---------------- materials ----------------
@@ -261,7 +256,7 @@
       void box.offsetWidth;
       box.classList.add("shake");
       box.scrollIntoView({ behavior: "smooth", block: "center" });
-      toast("เลือกชื่อคนพิมพ์ก่อนนะ 😊");
+      toast("ล็อคอินก่อนนะ 😊");
       return;
     }
     if (grandTotal() === 0) {

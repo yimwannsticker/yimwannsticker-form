@@ -37,6 +37,14 @@
   const ALL_CAUSES = Object.fromEntries([...CAUSES.human, ...CAUSES.machine].map((c) => [c[0], c[1]]));
   const nameOf = (list, id) => (list.find((x) => x[0] === id) || [id, id])[1];
   const typeOf = (who) => (who === "machine" ? "machine" : "human");
+  // ผู้ใช้ที่ล็อคอิน: f.who = "me" (งานเสียของฉัน) หรือ "machine" · ในชีตเก็บเป็น staff1/2/3/machine
+  const me = () => (window.AUTH && window.AUTH.user) || {};
+  const myStaff = () => (/^staff[123]$/.test(me().staff || "") ? me().staff : "");
+  const whoCode = (w) => (w === "me" ? myStaff() : w);
+  let staffNames = {}; // staff1 → ชื่อ (จากชีต "ผู้ใช้")
+  const whoLabel = (code) => code === "machine" ? "เครื่อง" : (staffNames[code] ? `${nameOf(WHO, code)} · ${staffNames[code]}` : nameOf(WHO, code));
+  const fWhoLabel = () => (f.who === "me" ? `ของฉัน (${me().name || ""})` : f.who === "machine" ? "เครื่อง" : "");
+  const canEdit = (o) => o.who === "machine" || (myStaff() && o.who === myStaff());
   const monthName = (m) => {
     const [y, mo] = m.split("-").map(Number);
     return new Date(y, mo - 1, 1).toLocaleDateString("th-TH", { month: "long", year: "numeric" });
@@ -143,7 +151,8 @@
     } catch {
       throw new Error(navigator.onLine ? "โหลดข้อมูลไม่สำเร็จ ลองใหม่อีกครั้ง" : "ไม่มีอินเทอร์เน็ต");
     }
-    if (!Array.isArray(data.items)) throw new Error("ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน ถึงจะใช้งานเสียได้");
+    if (!Array.isArray(data.items)) throw new Error(data.auth ? "ล็อคอินก่อน" : "ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน ถึงจะใช้งานเสียได้");
+    if (data.names) staffNames = data.names;
     cache[month] = data.items;
     return data.items;
   }
@@ -185,12 +194,18 @@
       body = `<h2 class="wz-q">งานเสียของเดือนไหน?</h2>
         <div class="wz-opts">${opts.map((m) => btn("month", m, monthName(m), m === defaultMonth() ? "📅" : "🗓️", m === f.month)).join("")}</div>`;
     } else if (s === "who") {
+      const ok = !!myStaff();
       body = `<h2 class="wz-q">งานเสียของใคร?</h2>
-        <div class="wz-opts two">${WHO.map(([id, n, e]) => btn("who", id, n, e, id === f.who)).join("")}</div>`;
+        <div class="wz-opts two">
+          ${ok ? btn("who", "me", `ของฉัน (${me().name || ""})`, "🙋", f.who === "me")
+            : `<button type="button" class="wz-opt" disabled><span class="wz-emo" aria-hidden="true">🙋</span><span>ของฉัน</span></button>`}
+          ${btn("who", "machine", "เครื่อง", "🖨️", f.who === "machine")}
+        </div>
+        ${ok ? "" : `<p class="hint">บัญชีนี้ยังไม่มีรหัสพนักงานงานเสีย (staff1/2/3) ให้แอดมินใส่ในชีต "ผู้ใช้" ก่อน · กรอกของเครื่องได้เลย</p>`}`;
     } else if (s === "cause") {
-      const list = CAUSES[typeOf(f.who)];
+      const list = CAUSES[typeOf(whoCode(f.who))];
       body = `<h2 class="wz-q">เสียเพราะอะไร?</h2>
-        <p class="wz-ctx">${esc(nameOf(WHO, f.who))}</p>
+        <p class="wz-ctx">${esc(fWhoLabel())}</p>
         <div class="wz-opts">${list.map(([id, n, e]) => btn("cause", id, n, e, id === f.cause)).join("")}</div>
         ${f.cause === "other" ? `<label class="wz-note"><span>พิมพ์สาเหตุสั้นๆ (ไม่บังคับ)</span>
           <input id="wzNote" maxlength="120" value="${esc(f.note)}" placeholder="เช่น หมึกหยด" /></label>
@@ -217,7 +232,7 @@
     } else if (s === "summary") {
       const rows = [
         ["month", "เดือน", monthName(f.month)],
-        ["who", "ของใคร", nameOf(WHO, f.who)],
+        ["who", "ของใคร", fWhoLabel()],
         ["cause", "สาเหตุ", ALL_CAUSES[f.cause] + (f.cause === "other" && f.note ? ` (${f.note})` : "")],
         ["material", "วัสดุ", nameOf(MATS, f.material)],
         ["color", "สี", nameOf(COLORS, f.color)],
@@ -249,7 +264,7 @@
     card.innerHTML = `<div class="wz-done">
       <div class="wz-check">✓</div>
       <h2>บันทึกแล้ว</h2>
-      <p class="wz-ctx">${esc(nameOf(WHO, f.who))} · ${esc(monthName(f.month))}</p>
+      <p class="wz-ctx">${esc(fWhoLabel())} · ${esc(monthName(f.month))}</p>
       <button type="button" class="btn primary full big" data-act="again">➕ เพิ่มอีกรายการ</button>
       <button type="button" class="btn ghost full" data-act="tolist">📋 ดูงานเสียเดือนนี้</button>
     </div>`;
@@ -277,18 +292,19 @@
       const g = items.filter((o) => o.who === id);
       if (!g.length) continue;
       const sum = g.reduce((s, o) => s + o.sheets_a3, 0);
-      html += `<div class="wz-group"><div class="wz-group-head"><b>${emo} ${esc(name)}</b><span>${fmt(sum)} แผ่น</span></div>
+      html += `<div class="wz-group"><div class="wz-group-head"><b>${emo} ${esc(whoLabel(id))}</b><span>${fmt(sum)} แผ่น</span></div>
         ${g.map((o) => `<div class="wz-item">
           <div class="wz-item-main">
             <b>${esc(ALL_CAUSES[o.cause] || o.cause)}</b>
             <span>${esc(nameOf(MATS, o.material))} · ${esc(nameOf(COLORS, o.color))}</span>
             ${o.note ? `<small>${esc(o.note)}</small>` : ""}
+            ${o.recorded_by ? `<small class="wz-by">บันทึกโดย ${esc(o.recorded_by)}</small>` : ""}
           </div>
           <div class="wz-item-num">${fmt(o.sheets_a3)}<small>แผ่น</small></div>
-          <div class="wz-item-act">
+          ${canEdit(o) ? `<div class="wz-item-act">
             <button type="button" class="btn small ghost" data-act="editrow" data-v="${esc(o.recorded_at)}">แก้ไข</button>
             <button type="button" class="btn small danger" data-act="delrow" data-v="${esc(o.recorded_at)}">ลบ</button>
-          </div></div>`).join("")}</div>`;
+          </div>` : ""}</div>`).join("")}</div>`;
     }
     html += `<button type="button" class="btn ghost full" data-act="csv"${items.length ? "" : " disabled"}>⬇️ ส่งออก CSV</button>`;
     $("#wzList").innerHTML = html;
@@ -321,7 +337,7 @@
     const pick = e.target.closest("[data-pick]");
     if (pick) {
       const k = pick.dataset.pick, v = pick.dataset.v;
-      if (k === "who" && typeOf(v) !== typeOf(f.who) && f.cause) { f.cause = ""; f.note = ""; }
+      if (k === "who" && typeOf(whoCode(v)) !== typeOf(whoCode(f.who)) && f.cause) { f.cause = ""; f.note = ""; }
       f[k] = v;
       if (k === "month" && API) load(v).catch(() => {}); // โหลดไว้เช็ครายการซ้ำ
       if (k === "cause" && v === "other") { render(); setTimeout(() => $("#wzNote") && $("#wzNote").focus(), 50); return; }
@@ -393,14 +409,14 @@
       sheets_a3: sheetsA3(), note: f.cause === "other" ? f.note.trim() : "" };
     const missing = ["month", "who", "cause", "material", "color"].find((k) => !item[k]);
     if (missing || !(item.sheets_a3 > 0)) { toast("ยังเลือกไม่ครบ"); return go(missing ? STEPS.indexOf(missing) : STEPS.indexOf("qty")); }
-    const body = { action: "waste_save", item, by: "" };
+    const body = { action: "waste_save", item };
     if (editingId) body.id = editingId;
     // รายการซ้ำ (คน+สาเหตุ+วัสดุ+สี เดียวกันในเดือนเดียวกัน)
     let items = [];
     try { items = await load(item.month); } catch {}
-    const dup = items.find((o) => o.recorded_at !== editingId && o.who === item.who && o.cause === item.cause && o.material === item.material && o.color === item.color);
+    const dup = items.find((o) => o.recorded_at !== editingId && o.who === whoCode(item.who) && o.cause === item.cause && o.material === item.material && o.color === item.color);
     if (dup) {
-      const v = await ask("มีรายการนี้อยู่แล้ว", `${esc(nameOf(WHO, dup.who))} · ${esc(ALL_CAUSES[dup.cause])} · ${esc(nameOf(MATS, dup.material))} · ${esc(nameOf(COLORS, dup.color))}<br>บันทึกไว้แล้ว <b>${fmt(dup.sheets_a3)}</b> แผ่น A3`, [
+      const v = await ask("มีรายการนี้อยู่แล้ว", `${esc(whoLabel(dup.who))} · ${esc(ALL_CAUSES[dup.cause])} · ${esc(nameOf(MATS, dup.material))} · ${esc(nameOf(COLORS, dup.color))}<br>บันทึกไว้แล้ว <b>${fmt(dup.sheets_a3)}</b> แผ่น A3`, [
         { v: "merge", label: `รวมกับรายการเดิม (= ${fmt(dup.sheets_a3 + item.sheets_a3)} แผ่น)`, cls: "primary" },
         { v: "new", label: "แยกเป็นรายการใหม่" },
         { v: "", label: "ยกเลิก" },
@@ -417,7 +433,7 @@
     button.textContent = "กำลังบันทึก…";
     try {
       await post(body);
-      if (body.merge_into && editingId) await post({ action: "waste_delete", id: editingId, by: "" });
+      if (body.merge_into && editingId) await post({ action: "waste_delete", id: editingId });
       delete cache[item.month];
       editingId = "";
       backToSummary = false;
@@ -434,7 +450,8 @@
   function editRow(id) {
     const o = (cache[listMonth] || []).find((x) => x.recorded_at === id);
     if (!o) return;
-    f = { month: o.month, who: o.who, cause: o.cause, note: o.note, material: o.material, color: o.color, qty: String(o.sheets_a3), unit: "a3" };
+    if (!canEdit(o)) return;
+    f = { month: o.month, who: o.who === "machine" ? "machine" : "me", cause: o.cause, note: o.note, material: o.material, color: o.color, qty: String(o.sheets_a3), unit: "a3" };
     editingId = id;
     backToSummary = false;
     mode = "add";
@@ -446,12 +463,12 @@
   async function deleteRow(id, button) {
     const o = (cache[listMonth] || []).find((x) => x.recorded_at === id);
     if (!o) return;
-    const ok = await ask("ลบรายการนี้?", `${esc(nameOf(WHO, o.who))} · ${esc(ALL_CAUSES[o.cause])}<br>${esc(nameOf(MATS, o.material))} · ${esc(nameOf(COLORS, o.color))} · <b>${fmt(o.sheets_a3)}</b> แผ่น A3`,
+    const ok = await ask("ลบรายการนี้?", `${esc(whoLabel(o.who))} · ${esc(ALL_CAUSES[o.cause])}<br>${esc(nameOf(MATS, o.material))} · ${esc(nameOf(COLORS, o.color))} · <b>${fmt(o.sheets_a3)}</b> แผ่น A3`,
       [{ v: "", label: "ไม่ลบ" }, { v: "del", label: "ลบเลย", cls: "danger" }]);
     if (!ok) return;
     button.disabled = true;
     try {
-      await post({ action: "waste_delete", id, by: "" });
+      await post({ action: "waste_delete", id });
       delete cache[listMonth];
       toast("ลบแล้ว");
       render();
@@ -499,6 +516,8 @@
   .wz-opt { font: inherit; font-size: 1.2rem; font-weight: 600; display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 12px 16px; border-radius: 16px; border: 2px solid var(--border); background: var(--surface); color: var(--text); text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .wz-opts.two .wz-opt { flex-direction: column; justify-content: center; text-align: center; gap: 6px; min-height: 104px; }
   .wz-opt:active { transform: scale(.98); }
+  .wz-opt:disabled { opacity: .45; cursor: default; }
+  .wz-by { font-size: .82rem; }
   .wz-opt.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--surface)); color: var(--primary); }
   .wz-emo { font-size: 1.7rem; line-height: 1; }
   .wz-note { display: grid; gap: 6px; margin-top: 14px; font-size: 1rem; }
@@ -553,6 +572,7 @@
   style.textContent = css;
   document.head.appendChild(style);
 
+  window.addEventListener("authchange", () => { Object.keys(cache).forEach((k) => delete cache[k]); f = blank(); step = 0; editingId = ""; mode = "add"; if ($("#wzCard")) render(); });
   mount();
   render();
 })();

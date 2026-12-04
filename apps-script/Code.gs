@@ -62,13 +62,178 @@ function json_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+// ================= ล็อคอินด้วยอีเมล (รหัส 6 หลัก) =================
+// แท็บ "ผู้ใช้": อีเมล | ชื่อ (ใช้ในทุกบันทึก) | รหัสงานเสีย (staff1/staff2/staff3) | ใช้งานได้ (FALSE = ปิดสิทธิ์)
+// แท็บ "ล็อคอิน": เก็บเฉพาะค่า hash ของ token (ไม่เก็บ token จริง) ลบแถว = บังคับออกจากระบบเครื่องนั้น
+const USERS_NAME = 'ผู้ใช้';
+const USERS_HEADER = ['อีเมล', 'ชื่อ', 'รหัสงานเสีย', 'ใช้งานได้', 'หมายเหตุ'];
+const SESS_NAME = 'ล็อคอิน';
+const SESS_HEADER = ['token_hash', 'อีเมล', 'ชื่อ', 'ล็อคอินเมื่อ', 'อุปกรณ์'];
+const OTP_TTL = 600;      // รหัสใช้ได้ 10 นาที
+const OTP_TRIES = 5;      // ใส่ผิดได้ 5 ครั้ง
+const OTP_COOLDOWN = 60;  // ขอรหัสใหม่ได้ทุก 60 วินาที
+
 function doGet(e) {
+  try {
+    const p = (e && e.parameter) || {};
+    if (p.action === 'dash_files') return json_(dashFiles_(p.since)); // แดชบอร์ดสาธารณะ (ไม่มีชื่อลูกค้า)
+    const user = authUser_(p.token);
+    if (!user) return json_({ ok: false, auth: true, error: 'auth' });
+    if (p.action === 'auth_me') return json_({ ok: true, user: authPublic_(user) });
+    return doGetInner_(e, user);
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (body.action === 'auth_request') return json_(authRequest_(body));
+    if (body.action === 'auth_verify') return json_(authVerify_(body));
+    const user = authUser_(body.token);
+    if (!user) return json_({ ok: false, auth: true, error: 'auth' });
+    if (body.action === 'auth_logout') return json_(authLogout_(body.token));
+    delete body.token;
+    // ชื่อคนทำ มาจากบัญชีที่ล็อคอินเท่านั้น (ไม่เชื่อชื่อที่ส่งมาจากเครื่อง)
+    body.by = user.name;
+    body.user = user;
+    if (body.action === 'add' && body.record) body.record.employee = user.name;
+    return doPostInner_(body, user);
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  }
+}
+
+function normEmail_(s) { return String(s || '').trim().toLowerCase(); }
+
+function sha256_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+}
+
+function usersSheet_() {
+  return getSheet_(USERS_NAME, USERS_HEADER);
+}
+
+function usersMap_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('users_v1');
+  if (hit) return JSON.parse(hit);
+  const sh = usersSheet_();
+  const last = sh.getLastRow();
+  const map = {};
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, 4).getValues().forEach(r => {
+      const email = normEmail_(r[0]);
+      const name = String(r[1] || '').trim();
+      if (!email || !name) return;
+      const off = r[3] === false || /^(false|no|ไม่|ปิด)$/i.test(String(r[3]).trim());
+      map[email] = { email: email, name: name, staff: String(r[2] || '').trim().toLowerCase(), active: !off };
+    });
+  }
+  cache.put('users_v1', JSON.stringify(map), 60); // แก้ชีตแล้วมีผลภายใน 1 นาที
+  return map;
+}
+
+function authPublic_(u) {
+  return { email: u.email, name: u.name, staff: /^staff[123]$/.test(u.staff) ? u.staff : '' };
+}
+
+function authRequest_(body) {
+  const email = normEmail_(body.email);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: 'อีเมลไม่ถูกต้อง' };
+  const u = usersMap_()[email];
+  if (!u || !u.active) return { ok: false, error: 'อีเมลนี้ยังไม่มีสิทธิ์เข้าแอพ ให้แอดมินเพิ่มในชีต "ผู้ใช้" ก่อน' };
+  const cache = CacheService.getScriptCache();
+  const key = 'otp_' + sha256_(email).slice(0, 40);
+  if (cache.get(key + '_cd')) return { ok: false, wait: true, error: 'เพิ่งส่งรหัสไปแล้ว รอ 1 นาทีแล้วค่อยขอใหม่' };
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  cache.put(key, JSON.stringify({ code: code, tries: 0, exp: Date.now() + OTP_TTL * 1000 }), OTP_TTL);
+  cache.put(key + '_cd', '1', OTP_COOLDOWN);
+  MailApp.sendEmail({
+    to: email,
+    subject: 'รหัสเข้าแอพ Yimwann Sticker: ' + code,
+    name: 'Yimwann Sticker',
+    htmlBody: '<div style="font-family:sans-serif;font-size:16px">สวัสดี ' + u.name + '<br><br>รหัสเข้าแอพของคุณคือ<br>' +
+      '<div style="font-size:34px;font-weight:bold;letter-spacing:6px;margin:12px 0">' + code + '</div>' +
+      'ใช้ได้ภายใน 10 นาที ถ้าไม่ได้ขอรหัสนี้ ไม่ต้องทำอะไร</div>',
+  });
+  return { ok: true, name: u.name };
+}
+
+function authVerify_(body) {
+  const email = normEmail_(body.email);
+  const code = String(body.code || '').replace(/\D/g, '');
+  const cache = CacheService.getScriptCache();
+  const key = 'otp_' + sha256_(email).slice(0, 40);
+  const raw = cache.get(key);
+  if (!raw) return { ok: false, error: 'รหัสหมดอายุแล้ว กด "ส่งรหัสใหม่"' };
+  const otp = JSON.parse(raw);
+  if (otp.code !== code) {
+    otp.tries += 1;
+    if (otp.tries >= OTP_TRIES) { cache.remove(key); return { ok: false, error: 'ใส่รหัสผิดหลายครั้ง กด "ส่งรหัสใหม่"' }; }
+    cache.put(key, JSON.stringify(otp), Math.max(1, Math.floor((otp.exp - Date.now()) / 1000)));
+    return { ok: false, error: 'รหัสไม่ถูกต้อง (เหลือ ' + (OTP_TRIES - otp.tries) + ' ครั้ง)' };
+  }
+  cache.remove(key);
+  const u = usersMap_()[email];
+  if (!u || !u.active) return { ok: false, error: 'อีเมลนี้ไม่มีสิทธิ์เข้าแอพ' };
+  const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    getSheet_(SESS_NAME, SESS_HEADER).appendRow([sha256_(token), u.email, u.name, new Date(), String(body.device || '').slice(0, 120)]);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, token: token, user: authPublic_(u) };
+}
+
+// token → ผู้ใช้ (null = ไม่ได้ล็อคอิน / ถูกปิดสิทธิ์ / ถูกลบแถวล็อคอิน)
+function authUser_(token) {
+  if (!token || String(token).length < 40) return null;
+  const hash = sha256_(token);
+  const cache = CacheService.getScriptCache();
+  let email = cache.get('sess_' + hash);
+  if (!email) {
+    const sh = getSheet_(SESS_NAME, SESS_HEADER);
+    const last = sh.getLastRow();
+    if (last < 2) return null;
+    const rows = sh.getRange(2, 1, last - 1, 2).getValues();
+    for (let i = 0; i < rows.length; i++) if (rows[i][0] === hash) { email = normEmail_(rows[i][1]); break; }
+    if (!email) return null;
+    cache.put('sess_' + hash, email, 300); // ลบแถวในแท็บ "ล็อคอิน" แล้วมีผลภายใน 5 นาที
+  }
+  const u = usersMap_()[email];
+  return u && u.active ? u : null;
+}
+
+function authLogout_(token) {
+  const hash = sha256_(token);
+  CacheService.getScriptCache().remove('sess_' + hash);
+  const sh = getSheet_(SESS_NAME, SESS_HEADER);
+  const last = sh.getLastRow();
+  if (last >= 2) {
+    const rows = sh.getRange(2, 1, last - 1, 1).getValues();
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i][0] === hash) sh.deleteRow(i + 2);
+  }
+  return { ok: true };
+}
+
+// รันฟังก์ชันนี้ 1 ครั้งใน Apps Script เพื่ออนุญาตให้ส่งอีเมล (และสร้างแท็บ "ผู้ใช้")
+function authorizeMail() {
+  usersSheet_();
+  getSheet_(SESS_NAME, SESS_HEADER);
+  Logger.log('ส่งอีเมลได้อีกวันนี้: ' + MailApp.getRemainingDailyQuota());
+}
+
+function doGetInner_(e, user) {
   try {
     if (e && e.parameter && e.parameter.action === 'pack_list') return json_(packList_());
     if (e && e.parameter && e.parameter.action === 'pack_search') return json_(packSearch_(e.parameter.q));
     if (e && e.parameter && e.parameter.action === 'line_list') return json_(lineList_(e.parameter.month));
     if (e && e.parameter && e.parameter.action === 'waste_list') return json_(wasteList_(e.parameter.month));
-    if (e && e.parameter && e.parameter.action === 'dash_files') return json_(dashFiles_(e.parameter.since));
     if (e && e.parameter && e.parameter.action === 'sales_list') return json_(salesList_(e.parameter.force === '1'));
     const records = readRows_(getSheet_(), HEADER.length).map(toRecord_);
     const trash = readRows_(getSheet_(TRASH_NAME, TRASH_HEADER), TRASH_HEADER.length).map(r => {
@@ -83,11 +248,10 @@ function doGet(e) {
   }
 }
 
-function doPost(e) {
+function doPostInner_(body, user) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    const body = JSON.parse(e.postData.contents);
     const sh = getSheet_();
 
     if (body.action === 'add') {
@@ -618,6 +782,7 @@ function lineDelete_(body) {
 // recorded_at ใช้เป็นรหัสของแถวด้วย (แก้ไขรายการแล้วยังเก็บเวลาเดิม)
 const WASTE_NAME = 'งานเสีย';
 const WASTE_HEADER = ['month', 'type', 'who', 'cause', 'material', 'color', 'sheets_a3', 'note', 'recorded_at'];
+const WASTE_WIDTH = WASTE_HEADER.length + 1; // + recorded_by (ชื่อคนกรอก ต่อท้าย ไม่อยู่ใน CSV)
 const WASTE_CAUSES = {
   human: ['diecut_reversed', 'wrong_file', 'other'],
   machine: ['color_off', 'paper_jam', 'other'],
@@ -627,7 +792,8 @@ const WASTE_MATERIALS = ['pp_matte', 'pp_gloss', 'pp_clear', 'paper_gloss'];
 const WASTE_COLORS = ['color', 'bw'];
 
 function wasteSheet_() {
-  const sh = getSheet_(WASTE_NAME, WASTE_HEADER);
+  const sh = getSheet_(WASTE_NAME, WASTE_HEADER.concat(['recorded_by']));
+  if (sh.getLastColumn() < WASTE_WIDTH) sh.getRange(1, WASTE_WIDTH).setValue('recorded_by').setFontWeight('bold');
   sh.getRange('A:A').setNumberFormat('@'); // month เก็บเป็นข้อความ 2026-11
   sh.getRange('I:I').setNumberFormat('@'); // recorded_at เก็บเป็นข้อความ ISO
   return sh;
@@ -636,19 +802,22 @@ function wasteSheet_() {
 function wasteRows_(sh) {
   const last = sh.getLastRow();
   if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, WASTE_HEADER.length).getValues();
+  return sh.getRange(2, 1, last - 1, WASTE_WIDTH).getValues();
 }
 
 function wasteRec_(r) {
   const txt = (v, fmt) => v instanceof Date ? Utilities.formatDate(v, 'Asia/Bangkok', fmt) : String(v || '');
   return { month: txt(r[0], 'yyyy-MM'), type: String(r[1]), who: String(r[2]), cause: String(r[3]),
     material: String(r[4]), color: String(r[5]), sheets_a3: Number(r[6]) || 0, note: String(r[7] || ''),
-    recorded_at: r[8] instanceof Date ? r[8].toISOString() : String(r[8] || '') };
+    recorded_at: r[8] instanceof Date ? r[8].toISOString() : String(r[8] || ''), recorded_by: String(r[9] || '') };
 }
 
 function wasteList_(month) {
   const rows = wasteRows_(wasteSheet_()).filter(r => r[8]).map(wasteRec_);
-  return { ok: true, month: month || '', items: rows.filter(o => !month || o.month === month) };
+  const names = {}; // staff1 → ชื่อ (ใช้แสดงในแอพเท่านั้น CSV ยังเป็นรหัส)
+  const users = usersMap_();
+  Object.keys(users).forEach(k => { if (/^staff[123]$/.test(users[k].staff)) names[users[k].staff] = users[k].name; });
+  return { ok: true, month: month || '', names: names, items: rows.filter(o => !month || o.month === month) };
 }
 
 function wasteFind_(sh, id) {
@@ -667,7 +836,13 @@ function wasteFind_(sh, id) {
 function wasteSave_(body) {
   const o = body.item || {};
   const month = String(o.month || '');
-  const who = String(o.who || '');
+  const me = body.user ? authPublic_(body.user).staff : '';
+  // "me" = งานเสียของคนที่ล็อคอิน · "machine" = กองของเครื่อง
+  let who = String(o.who || '');
+  if (who === 'me') {
+    if (!me) return { ok: false, error: 'บัญชีนี้ยังไม่มีรหัสงานเสีย (staff1/2/3) ให้แอดมินใส่ในชีต "ผู้ใช้"' };
+    who = me;
+  } else if (who !== 'machine') return { ok: false, error: 'เลือกว่างานเสียของใคร' };
   const type = who === 'machine' ? 'machine' : 'human';
   const sheets = Math.round(Number(o.sheets_a3) * 100) / 100;
   const note = String(o.note || '').trim().slice(0, 300);
@@ -681,24 +856,29 @@ function wasteSave_(body) {
   lock.waitLock(10000);
   try {
     const sh = wasteSheet_();
+    const mine = (rec) => rec.who === 'machine' || (me && rec.who === me);
     if (body.merge_into) {
       const r = wasteFind_(sh, body.merge_into);
       if (!r) return { ok: false, error: 'ไม่พบรายการเดิม (อาจถูกลบไปแล้ว)' };
-      const old = wasteRec_(sh.getRange(r, 1, 1, WASTE_HEADER.length).getValues()[0]);
+      const old = wasteRec_(sh.getRange(r, 1, 1, WASTE_WIDTH).getValues()[0]);
+      if (old.who !== who) return { ok: false, error: 'รวมได้เฉพาะรายการของคนเดียวกัน' };
       const total = Math.round((old.sheets_a3 + sheets) * 100) / 100;
       const notes = [old.note, note].filter(Boolean).join(' / ');
+      const by = [old.recorded_by, body.by].filter((x, i, a) => x && a.indexOf(x) === i).join(', ');
       sh.getRange(r, 7, 1, 2).setValues([[total, notes]]);
-      return { ok: true, merged: true, item: Object.assign(old, { sheets_a3: total, note: notes }) };
+      sh.getRange(r, 10).setValue(by);
+      return { ok: true, merged: true, item: Object.assign(old, { sheets_a3: total, note: notes, recorded_by: by }) };
     }
     let r = 0, at = new Date().toISOString();
     if (body.id) {
       r = wasteFind_(sh, body.id);
       if (!r) return { ok: false, error: 'ไม่พบรายการนี้ (อาจถูกลบไปแล้ว)' };
+      if (!mine(wasteRec_(sh.getRange(r, 1, 1, WASTE_WIDTH).getValues()[0]))) return { ok: false, error: 'แก้ได้เฉพาะงานเสียของตัวเองหรือของเครื่อง' };
       at = String(body.id);
     } else {
       r = Math.max(sh.getLastRow(), 1) + 1;
     }
-    const row = [month, type, who, o.cause, o.material, o.color, sheets, note, at];
+    const row = [month, type, who, o.cause, o.material, o.color, sheets, note, at, body.by || ''];
     sh.getRange(r, 1, 1, row.length).setValues([row]);
     return { ok: true, item: wasteRec_(row) };
   } finally {
@@ -713,10 +893,13 @@ function wasteDelete_(body) {
     const sh = wasteSheet_();
     const r = wasteFind_(sh, body.id);
     if (!r) return { ok: true, missing: true };
-    const trash = getSheet_(WASTE_NAME + '-ลบแล้ว', WASTE_HEADER.concat(['deleted_by', 'deleted_at']));
+    const rec = wasteRec_(sh.getRange(r, 1, 1, WASTE_WIDTH).getValues()[0]);
+    const me = body.user ? authPublic_(body.user).staff : '';
+    if (rec.who !== 'machine' && rec.who !== me) return { ok: false, error: 'ลบได้เฉพาะงานเสียของตัวเองหรือของเครื่อง' };
+    const trash = getSheet_(WASTE_NAME + '-ลบแล้ว', WASTE_HEADER.concat(['recorded_by', 'deleted_by', 'deleted_at']));
     trash.getRange('A:A').setNumberFormat('@');
     trash.getRange('I:I').setNumberFormat('@');
-    trash.appendRow(sh.getRange(r, 1, 1, WASTE_HEADER.length).getValues()[0].concat([body.by || '', new Date()]));
+    trash.appendRow(sh.getRange(r, 1, 1, WASTE_WIDTH).getValues()[0].concat([body.by || '', new Date()]));
     sh.deleteRow(r);
     return { ok: true };
   } finally {

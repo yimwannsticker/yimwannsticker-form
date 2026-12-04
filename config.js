@@ -48,3 +48,62 @@ window.APP_CONFIG = {
     { id: "paper_art", name: "กระดาษอาร์ต", emoji: "🎨", color: "#b38cff" },
   ],
 };
+
+// ---------------- ล็อคอิน (ห้ามแก้) ----------------
+// ทุกคำขอไป Google Sheet จะรอจนล็อคอินแล้ว และแนบ token ของบัญชีที่ล็อคอินไปให้เอง
+// หน้าล็อคอิน/ปุ่มออกจากระบบอยู่ใน auth.js
+(() => {
+  const API = (window.APP_CONFIG.SHEET_API_URL || "").trim();
+  const KEY = "auth_v1";
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY)); } catch {}
+  let resolve;
+  const A = (window.AUTH = {
+    token: (saved && saved.token) || "",
+    user: (saved && saved.user) || null,
+    rawFetch: window.fetch.bind(window),
+  });
+  A.ready = new Promise((r) => (resolve = r));
+  if (A.token) resolve();
+  const fire = () => window.dispatchEvent(new CustomEvent("authchange", { detail: A.user }));
+  // legacy = Apps Script ยังเป็นโค้ดเก่า (ยังไม่มีล็อคอิน) → ใช้ชื่อที่เครื่องนี้เคยเลือกไว้ไปก่อน
+  A.legacy = false;
+  const legacyName = () => { for (const k of ["meter_employee_v1", "pack_employee_v1"]) { try { const v = JSON.parse(localStorage.getItem(k)); if (v) return v; } catch {} } return ""; };
+  A.name = () => (A.user && A.user.name) || (A.legacy ? legacyName() : "");
+  A.setLegacy = () => { A.legacy = true; resolve(); fire(); };
+  A.set = (token, user) => {
+    A.token = token || A.token;
+    A.user = user;
+    try { localStorage.setItem(KEY, JSON.stringify({ token: A.token, user })); } catch {}
+    resolve();
+    fire();
+  };
+  A.clear = () => {
+    A.token = "";
+    A.user = null;
+    try { localStorage.removeItem(KEY); } catch {}
+    A.ready = new Promise((r) => (resolve = r));
+    fire();
+  };
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input && input.url;
+    if (!API || !url || url.indexOf(API) !== 0 || /[?&]action=dash_files/.test(url)) return A.rawFetch(input, init);
+    let opt = init;
+    if (init && typeof init.body === "string" && /"action":"auth_(request|verify)"/.test(init.body)) return A.rawFetch(input, init);
+    await A.ready;
+    const used = A.token;
+    let u = url;
+    if (((init && init.method) || "GET").toUpperCase() === "GET") u += (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(used);
+    else if (init && typeof init.body === "string") {
+      try { const b = JSON.parse(init.body); b.token = used; opt = Object.assign({}, init, { body: JSON.stringify(b) }); } catch {}
+    }
+    const res = await A.rawFetch(u, opt);
+    try { const j = await res.clone().json(); if (j && j.auth && A.token === used) A.clear(); } catch {}
+    return res;
+  };
+  if (!window.__authUiLoaded) {
+    const s = document.createElement("script");
+    s.src = "auth.js?t=" + Date.now();
+    (document.body || document.head).appendChild(s);
+  }
+})();

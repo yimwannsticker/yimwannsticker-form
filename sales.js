@@ -239,6 +239,7 @@
   }
 
   function currentName() {
+    if (window.AUTH && window.AUTH.name()) return window.AUTH.name();
     for (const k of ["pack_employee_v1", "meter_employee_v1"]) {
       try { const v = JSON.parse(localStorage.getItem(k)); if (v) return v; } catch {}
     }
