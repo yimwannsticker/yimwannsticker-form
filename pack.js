@@ -439,7 +439,7 @@
             </li>`; }).join("")}
         </ul>
         ${done
-          ? `<div class="dialog-actions"><button class="btn ghost" id="packNext" type="button">สแกนกล่องถัดไป</button><button class="btn danger" id="packUndo" type="button">ยกเลิกการแพ็ค</button></div>`
+          ? `<div class="dialog-actions"><button class="btn ghost" id="packNext" type="button">สแกนกล่องถัดไป</button>${!window.AUTH || window.AUTH.canTouch(o.packedBy) ? `<button class="btn danger" id="packUndo" type="button">ยกเลิกการแพ็ค</button>` : ""}</div>`
           : `<button class="btn primary full big" id="packDone" type="button" ${allTicked ? "" : "disabled"}>${allTicked ? "✅ ครบแล้ว บันทึกการแพ็ค" : `ติ๊กให้ครบก่อน (${ticked.size}/${o.items.length})`}</button>
              <button class="btn ghost full pack-skip" id="packCancel" type="button">ยังไม่แพ็คกล่องนี้ สแกนกล่องอื่น</button>`}
       </div>`;

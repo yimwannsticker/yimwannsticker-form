@@ -389,9 +389,9 @@
         <div class="record-items">${tags}</div>
         <div class="record-foot">
           <span class="badge ${r.synced ? "" : "pending"}">${r.synced ? (API ? "☁️ บันทึกลงชีตแล้ว" : "💾 บันทึกในเครื่อง") : "⏳ รอส่งขึ้นชีต"}</span>
-          <button class="btn small danger" type="button">ลบ</button>
+          ${!r.synced || !window.AUTH || window.AUTH.canTouch(r.employee) ? `<button class="btn small danger" type="button">ลบ</button>` : ""}
         </div>`;
-      $(".btn.danger", el).addEventListener("click", () => moveToTrash(r));
+      if ($(".btn.danger", el)) $(".btn.danger", el).addEventListener("click", () => moveToTrash(r));
       box.appendChild(el);
     });
     renderTrash();
@@ -425,9 +425,9 @@
         </div>
         <div class="record-foot">
           <span class="badge">🗑️ ลบโดย ${r.deletedBy || "ไม่ระบุ"} · ${timeText(r.deletedAt)}</span>
-          <button class="btn small ghost" type="button">↩️ กู้คืน</button>
+          ${!window.AUTH || window.AUTH.canTouch(r.employee) ? `<button class="btn small ghost" type="button">↩️ กู้คืน</button>` : ""}
         </div>`;
-      $(".btn", el).addEventListener("click", () => restoreRecord(r));
+      if ($(".btn", el)) $(".btn", el).addEventListener("click", () => restoreRecord(r));
       box.appendChild(el);
     });
   }

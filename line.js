@@ -102,15 +102,15 @@
         <div><b>${sheets.A5.toLocaleString("th-TH")} / ${sheets.A3.toLocaleString("th-TH")}</b><span>แผ่น A5 / A3${freeAll ? ` (รวมแถม ${freeAll})` : ""}</span></div>
         <div><b>${money(ship)}</b><span>ค่าส่ง (ไม่นับในยอด)</span></div>
       </div>
-      <ul class="line-list">${list.map((o) => `
+      <ul class="line-list">${list.map((o) => { const can = !window.AUTH || window.AUTH.canTouch(o.by); return `
         <li class="${editing === o.id ? "editing" : ""}">
-          <button type="button" class="line-row" data-edit="${esc(o.id)}" title="แตะเพื่อแก้ไข">
+          <${can ? `button type="button" data-edit="${esc(o.id)}" title="แตะเพื่อแก้ไข"` : `div title="กรอกโดย ${esc(o.by)} (แก้ได้เฉพาะคนกรอกหรือเจ้าของร้าน)"`} class="line-row">
             <span class="line-date">${esc(dayLabel(o.date))}</span>
-            <span class="line-main"><b>${esc(o.customer)}</b><span class="muted">${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}${o.ship ? ` · ส่ง ${money(o.ship)}` : ""}</span></span>
+            <span class="line-main"><b>${esc(o.customer)}</b><span class="muted">${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}${o.ship ? ` · ส่ง ${money(o.ship)}` : ""}${o.by ? ` · โดย ${esc(o.by)}` : ""}</span></span>
             <span class="line-amt">${money(o.amount)}</span>
-          </button>
-          <button type="button" class="line-del" data-del="${esc(o.id)}" aria-label="ลบ">✕</button>
-        </li>`).join("")}
+          </${can ? "button" : "div"}>
+          ${can ? `<button type="button" class="line-del" data-del="${esc(o.id)}" aria-label="ลบ">✕</button>` : `<span class="line-del" aria-hidden="true"></span>`}
+        </li>`; }).join("")}
       </ul>
       <p class="hint">แตะที่ออเดอร์เพื่อแก้ไข</p>`;
     box.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => startEdit(b.dataset.edit)));

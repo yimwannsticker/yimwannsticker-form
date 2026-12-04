@@ -143,6 +143,7 @@
   if (brand) brand.appendChild(chip);
 
   chip.addEventListener("click", () => {
+    if (window.MeView) return window.MeView.open(); // หน้า "ของฉัน" (me.js)
     const d = document.createElement("dialog");
     d.className = "auth-dialog";
     d.innerHTML = `<div class="dialog-body">
@@ -191,6 +192,13 @@
     fetch(`${API}?action=auth_me`).then((r) => r.json()).then((d) => {
       if (d && d.ok && d.user) A.set(null, d.user);
     }).catch(() => {});
+  }
+
+  // หน้า "ของฉัน" + เครื่องมือเจ้าของร้าน
+  if (!window.__meLoaded) {
+    const s = document.createElement("script");
+    s.src = "me.js?t=" + Date.now();
+    document.body.appendChild(s);
   }
 
   // ---------------- สไตล์ ----------------

@@ -42,9 +42,11 @@
   const myStaff = () => (/^staff[123]$/.test(me().staff || "") ? me().staff : "");
   const whoCode = (w) => (w === "me" ? myStaff() : w);
   let staffNames = {}; // staff1 → ชื่อ (จากชีต "ผู้ใช้")
+  const printedBy = {}; // month → { ชื่อ: แผ่นที่พิมพ์, _total }
   const whoLabel = (code) => code === "machine" ? "เครื่อง" : (staffNames[code] ? `${nameOf(WHO, code)} · ${staffNames[code]}` : nameOf(WHO, code));
-  const fWhoLabel = () => (f.who === "me" ? `ของฉัน (${me().name || ""})` : f.who === "machine" ? "เครื่อง" : "");
-  const canEdit = (o) => o.who === "machine" || (myStaff() && o.who === myStaff());
+  let ownerEditWho = "";
+  const fWhoLabel = () => (ownerEditWho && f.who === "me" ? whoLabel(ownerEditWho) : f.who === "me" ? `ของฉัน (${me().name || ""})` : f.who === "machine" ? "เครื่อง" : "");
+  const canEdit = (o) => (window.AUTH && window.AUTH.isOwner && window.AUTH.isOwner()) || o.who === "machine" || (myStaff() && o.who === myStaff());
   const monthName = (m) => {
     const [y, mo] = m.split("-").map(Number);
     return new Date(y, mo - 1, 1).toLocaleDateString("th-TH", { month: "long", year: "numeric" });
@@ -95,7 +97,7 @@
 
     tab.addEventListener("click", () => {
       $$(".tab").forEach((x) => x.classList.toggle("active", x === tab));
-      ["#view-record", "#bottombar", "#view-history", "#view-pack", "#view-sales"].forEach((s) => { if ($(s)) $(s).hidden = true; });
+      ["#view-record", "#bottombar", "#view-history", "#view-pack", "#view-sales", "#view-me"].forEach((s) => { if ($(s)) $(s).hidden = true; });
       view.hidden = false;
       window.dispatchEvent(new CustomEvent("viewchange", { detail: "waste" }));
       window.scrollTo({ top: 0 });
@@ -153,6 +155,7 @@
     }
     if (!Array.isArray(data.items)) throw new Error(data.auth ? "ล็อคอินก่อน" : "ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน ถึงจะใช้งานเสียได้");
     if (data.names) staffNames = data.names;
+    printedBy[month] = data.printed || null;
     cache[month] = data.items;
     return data.items;
   }
@@ -287,6 +290,7 @@
     if (listMonth !== month || mode !== "list" || !$("#wzList")) return;
     const total = items.reduce((s, o) => s + o.sheets_a3, 0);
     let html = `<div class="wz-grand"><span>รวมทั้งเดือน</span><b>${fmt(total)}</b><span>แผ่น A3</span></div>`;
+    html += rateTable(items, printedBy[month]);
     if (!items.length) html += `<p class="hint center">ยังไม่มีรายการของเดือนนี้</p>`;
     for (const [id, name, emo] of WHO) {
       const g = items.filter((o) => o.who === id);
@@ -310,6 +314,26 @@
     $("#wzList").innerHTML = html;
   }
 
+  // อัตรางานเสีย = งานเสีย ÷ แผ่นที่พิมพ์ในเดือน (จากบันทึกมิเตอร์) · เครื่อง เทียบกับยอดพิมพ์ทั้งร้าน
+  function rateTable(items, printed) {
+    if (!printed || !printed._total) return "";
+    const rows = [];
+    for (const [id] of WHO) {
+      const w = items.filter((o) => o.who === id).reduce((s, o) => s + o.sheets_a3, 0);
+      const name = id === "machine" ? "" : staffNames[id];
+      if (id !== "machine" && !name && !w) continue;
+      const p = id === "machine" ? printed._total : (name ? printed[name] || 0 : 0);
+      const pct = p ? (w / p) * 100 : null;
+      rows.push(`<tr><th>${esc(whoLabel(id))}</th><td>${fmt(w)}</td><td>${p ? fmt(p) : "–"}</td>
+        <td class="${pct != null && pct > 5 ? "wz-bad" : ""}"><b>${pct == null ? "–" : fmt(pct) + "%"}</b>
+        <span class="wz-bar"><i style="width:${Math.min(100, (pct || 0) * 10)}%"></i></span></td></tr>`);
+    }
+    if (!rows.length) return "";
+    return `<div class="wz-rate"><h3>อัตรางานเสีย</h3>
+      <table><thead><tr><th></th><th>เสีย</th><th>พิมพ์</th><th>%</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+      <p class="hint">เทียบกับแผ่นที่พิมพ์ในบันทึกมิเตอร์ของเดือนนี้ · เครื่องเทียบกับยอดพิมพ์ทั้งร้าน (${fmt(printed._total)} แผ่น)</p></div>`;
+  }
+
   // ---------------- ไปขั้นต่อไป ----------------
   function go(next) {
     step = Math.max(0, Math.min(STEPS.length - 1, next));
@@ -326,6 +350,7 @@
     f = blank();
     if (keep) { f.month = m; f.who = w; }
     editingId = "";
+    ownerEditWho = "";
     backToSummary = false;
     mode = "add";
     step = keep ? STEPS.indexOf("cause") : 0;
@@ -337,6 +362,7 @@
     const pick = e.target.closest("[data-pick]");
     if (pick) {
       const k = pick.dataset.pick, v = pick.dataset.v;
+      if (k === "who") ownerEditWho = "";
       if (k === "who" && typeOf(whoCode(v)) !== typeOf(whoCode(f.who)) && f.cause) { f.cause = ""; f.note = ""; }
       f[k] = v;
       if (k === "month" && API) load(v).catch(() => {}); // โหลดไว้เช็ครายการซ้ำ
@@ -405,7 +431,7 @@
 
   // ---------------- บันทึก ----------------
   async function save(button) {
-    const item = { month: f.month, who: f.who, cause: f.cause, material: f.material, color: f.color,
+    const item = { month: f.month, who: ownerEditWho && editingId ? ownerEditWho : f.who, cause: f.cause, material: f.material, color: f.color,
       sheets_a3: sheetsA3(), note: f.cause === "other" ? f.note.trim() : "" };
     const missing = ["month", "who", "cause", "material", "color"].find((k) => !item[k]);
     if (missing || !(item.sheets_a3 > 0)) { toast("ยังเลือกไม่ครบ"); return go(missing ? STEPS.indexOf(missing) : STEPS.indexOf("qty")); }
@@ -414,7 +440,7 @@
     // รายการซ้ำ (คน+สาเหตุ+วัสดุ+สี เดียวกันในเดือนเดียวกัน)
     let items = [];
     try { items = await load(item.month); } catch {}
-    const dup = items.find((o) => o.recorded_at !== editingId && o.who === whoCode(item.who) && o.cause === item.cause && o.material === item.material && o.color === item.color);
+    const dup = items.find((o) => o.recorded_at !== editingId && o.who === (/^staff/.test(item.who) ? item.who : whoCode(item.who)) && o.cause === item.cause && o.material === item.material && o.color === item.color);
     if (dup) {
       const v = await ask("มีรายการนี้อยู่แล้ว", `${esc(whoLabel(dup.who))} · ${esc(ALL_CAUSES[dup.cause])} · ${esc(nameOf(MATS, dup.material))} · ${esc(nameOf(COLORS, dup.color))}<br>บันทึกไว้แล้ว <b>${fmt(dup.sheets_a3)}</b> แผ่น A3`, [
         { v: "merge", label: `รวมกับรายการเดิม (= ${fmt(dup.sheets_a3 + item.sheets_a3)} แผ่น)`, cls: "primary" },
@@ -451,6 +477,8 @@
     const o = (cache[listMonth] || []).find((x) => x.recorded_at === id);
     if (!o) return;
     if (!canEdit(o)) return;
+    // เจ้าของร้านแก้ของคนอื่น: ระบบคงคนเดิมไว้ (ฝั่งเซิร์ฟเวอร์) · หน้าจอแสดงเป็นชื่อคนนั้น
+    ownerEditWho = o.who !== "machine" && o.who !== myStaff() ? o.who : "";
     f = { month: o.month, who: o.who === "machine" ? "machine" : "me", cause: o.cause, note: o.note, material: o.material, color: o.color, qty: String(o.sheets_a3), unit: "a3" };
     editingId = id;
     backToSummary = false;
@@ -549,6 +577,17 @@
   .wz-list-head select { flex: 1; font: inherit; font-size: 1.1rem; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
   .wz-grand { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 14px; border-radius: 16px; background: color-mix(in srgb, var(--primary) 10%, var(--surface)); margin-bottom: 14px; }
   .wz-grand b { font-size: 2rem; color: var(--primary); }
+  .wz-rate { border: 2px solid var(--border); border-radius: 16px; padding: 12px 14px; margin-bottom: 12px; }
+  .wz-rate h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .wz-rate table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  .wz-rate th, .wz-rate td { padding: 6px 4px; text-align: right; white-space: nowrap; border-top: 1px solid var(--border); }
+  .wz-rate thead th { border-top: 0; color: var(--muted); font-weight: 400; font-size: .85rem; }
+  .wz-rate tbody th { text-align: left; font-weight: 600; white-space: normal; }
+  .wz-rate td b { display: block; }
+  .wz-bar { display: block; height: 5px; border-radius: 3px; background: var(--bg); margin-top: 3px; min-width: 60px; }
+  .wz-bar i { display: block; height: 100%; border-radius: 3px; background: var(--primary); }
+  .wz-bad b { color: var(--danger); }
+  .wz-bad .wz-bar i { background: var(--danger); }
   .wz-group { border: 2px solid var(--border); border-radius: 16px; margin-bottom: 12px; overflow: hidden; }
   .wz-group-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--bg); font-size: 1.1rem; }
   .wz-group-head span { font-weight: 700; color: var(--primary); }

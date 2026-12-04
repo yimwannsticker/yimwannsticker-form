@@ -71,6 +71,9 @@ window.APP_CONFIG = {
   const legacyName = () => { for (const k of ["meter_employee_v1", "pack_employee_v1"]) { try { const v = JSON.parse(localStorage.getItem(k)); if (v) return v; } catch {} } return ""; };
   A.name = () => (A.user && A.user.name) || (A.legacy ? legacyName() : "");
   A.setLegacy = () => { A.legacy = true; resolve(); fire(); };
+  A.isOwner = () => !!(A.user && A.user.owner);
+  // แก้/ลบได้ถ้าเป็นของตัวเอง หรือเป็นเจ้าของร้าน (ไม่รู้ว่าใครทำ = ได้)
+  A.canTouch = (who) => A.legacy || A.isOwner() || !who || who === A.name();
   A.set = (token, user) => {
     A.token = token || A.token;
     A.user = user;
