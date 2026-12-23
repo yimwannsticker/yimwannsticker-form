@@ -228,6 +228,15 @@
   .btn.danger-fill { background: var(--danger); color: #fff; }
   #employeeList .emp[aria-disabled], #packEmployeeList .emp[aria-disabled] { cursor: default; }
   #employeeList .hint, #packEmployeeList .hint { align-self: center; margin: 0; }
+
+/* แถบเมนู: มือถือ 2 แถว แถวละ 3 (ไม่ซ้อนกัน) · จอใหญ่ แถวเดียวขนาดตามตัวหนังสือ */
+.tabs { overflow-x: auto; }
+.tab { min-width: max-content; }
+@media (max-width: 760px) {
+  .tabs { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 4px; overflow: visible; }
+  .tab { min-width: 0 !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 9px 2px 10px !important; font-size: clamp(0.78rem, 3.9vw, 0.98rem) !important; }
+  .tab .tab-ico { display: none; }
+}
   `;
   const style = document.createElement("style");
   style.textContent = css;

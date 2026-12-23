@@ -623,3 +623,12 @@ img.brand-icon { object-fit: contain; background: #ffffff; border: 1px solid var
 .sales-dash-text b { color: var(--primary); font-size: 1.02rem; }
 .sales-dash-text small { color: var(--muted); font-size: 0.8rem; }
 .sales-dash-go { font-size: 1.3rem; color: var(--primary); font-weight: 700; }
+
+/* แถบเมนู: มือถือ 2 แถว แถวละ 3 (ไม่ซ้อนกัน) · จอใหญ่ แถวเดียวขนาดตามตัวหนังสือ */
+.tabs { overflow-x: auto; }
+.tab { min-width: max-content; }
+@media (max-width: 760px) {
+  .tabs { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 4px; overflow: visible; }
+  .tab { min-width: 0 !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 9px 2px 10px !important; font-size: clamp(0.78rem, 3.9vw, 0.98rem) !important; }
+  .tab .tab-ico { display: none; }
+}
