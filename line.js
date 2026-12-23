@@ -354,7 +354,7 @@
     shipTouched = false;
     paidTouched = false;
     setSlip("");
-    if ($("#linePaidAt")) $("#linePaidAt").value = nowLocal();
+    if ($("#linePaidTime")) setPaidAt(nowLocal());
     if ($("#lineRefund")) $("#lineRefund").hidden = true;
     $("#lineSave").textContent = "บันทึกออเดอร์";
     $("#lineCancel").hidden = true;
@@ -375,7 +375,7 @@
     $("#lineDate").value = g.date;
     paidTouched = g.paid != null;
     $("#linePaid").value = g.paid != null ? g.paid : "";
-    $("#linePaidAt").value = g.paidAt ? g.paidAt.replace(" ", "T") : "";
+    setPaidAt(g.paidAt || "");
     setSlip("", g.slip);
     $("#lineRefund").hidden = false;
     $("#lineRefund").textContent = g.refund ? `↩️ คืนเงินแล้ว ${money(g.refund)} (แก้)` : "↩️ บันทึกคืนเงิน";
@@ -406,13 +406,14 @@
       customer: $("#lineCustomer").value.trim(),
       ship: num($("#lineShip").value) || 0,
       paid: $("#linePaid").value === "" ? "" : num($("#linePaid").value),
-      paidAt: $("#linePaidAt").value || "",
+      paidAt: paidAtValue(),
       items,
       // ช่องแบบเก่า (เผื่อ Code.gs ยังไม่อัปเดต)
       job: first.job, type: first.type, qty: first.qty, free: first.free, unit: first.unit, vat: first.vat,
     };
     if (slipData) order.slipData = slipData;
     if (order.paid !== "" && !(order.paid >= 0)) { toast("ยอดโอนไม่ถูกต้อง"); return; }
+    if (order.paidAt === null) { toast("เวลาโอนไม่ถูกต้อง ใส่แบบ 24 ชม. เช่น 14:05"); $("#linePaidTime").focus(); return; }
     const total = r2(items.reduce((a, it) => a + it.qty * it.unit, 0));
     const btn = $("#lineSave");
     btn.disabled = true;
@@ -513,7 +514,8 @@
       <span class="line-label">💸 การโอนเงิน <span class="muted">(ใช้ตรวจกับยอดเข้าธนาคาร)</span></span>
       <div class="line-pay-grid">
         <label><span>ลูกค้าโอนมา (บาท)</span><input id="linePaid" type="number" inputmode="decimal" min="0" step="0.01" /></label>
-        <label><span>เวลาโอน (ตามสลิป)</span><input id="linePaidAt" type="datetime-local" /></label>
+        <label><span>เวลาโอน (24 ชม.)</span><input id="linePaidTime" type="text" inputmode="numeric" maxlength="5" placeholder="เช่น 14:05" autocomplete="off" /></label>
+        <label class="line-pay-date"><span>วันที่โอน (ตามสลิป)</span><input id="linePaidDate" type="date" /></label>
       </div>
       <p class="line-paynote" id="linePaidNote"></p>
       <label class="btn ghost full file-btn line-slip-btn">📎 แนบสลิป (ถ่ายรูป/เลือกรูป)<input type="file" id="lineSlip" accept="image/*" hidden /></label>
@@ -527,6 +529,8 @@
     refund.textContent = "↩️ บันทึกคืนเงิน";
     $("#lineCancel").parentNode.insertBefore(refund, $("#lineCancel"));
     $("#linePaid").addEventListener("input", () => { paidTouched = $("#linePaid").value !== ""; renderSum(); });
+    $("#linePaidTime").addEventListener("input", formatTime);
+    $("#linePaidTime").addEventListener("blur", () => { const v = paidAtValue(); if (v) $("#linePaidTime").value = v.slice(11); });
     $("#lineSlip").addEventListener("change", async (e) => {
       const f = e.target.files && e.target.files[0];
       e.target.value = "";
@@ -534,6 +538,28 @@
       try { setSlip(await shrink(f)); } catch { toast("อ่านรูปสลิปไม่ได้"); }
     });
     refund.addEventListener("click", refundDialog);
+  }
+  // เวลาโอน: วันที่ + เวลา 24 ชม. แยกช่อง (ช่อง datetime ของมือถือบางเครื่องบังคับ AM/PM)
+  function setPaidAt(v) {
+    const m = String(v || "").match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+    $("#linePaidDate").value = m ? m[1] : "";
+    $("#linePaidTime").value = m ? m[2] : "";
+  }
+  // "2026-11-03T14:05" · "" = ไม่ได้ใส่ · null = เวลาไม่ถูกต้อง
+  function paidAtValue() {
+    const d = $("#linePaidDate").value, t = $("#linePaidTime").value.trim();
+    if (!t) return "";
+    const m = t.match(/^(\d{1,2})[:.]?(\d{2})$/);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+    const hhmm = `${pad(Number(m[1]))}:${m[2]}`;
+    return `${d || $("#lineDate").value || ymd(new Date())}T${hhmm}`;
+  }
+  function formatTime(e) {
+    const el = e.target;
+    let dg = el.value.replace(/\D/g, "").slice(0, 4);
+    if (dg.length >= 3) dg = dg.slice(0, dg.length - 2) + ":" + dg.slice(-2);
+    // พิมพ์ 3 หลัก เช่น 905 = 09:05 · 4 หลัก 1405 = 14:05
+    el.value = dg;
   }
   function setSlip(data, existing) {
     slipData = data || "";
@@ -642,9 +668,11 @@
     .line-actions #lineSave { flex-basis: 100%; }
     .line-sum-n { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--bg); font-weight: 700; }
     .line-pay { display: grid; gap: 8px; padding: 12px; border-radius: 14px; background: var(--bg); }
-    .line-pay-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px; }
+    .line-pay-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
     .line-pay-grid label { display: grid; gap: 4px; }
     .line-pay-grid input { min-width: 0; width: 100%; }
+    .line-pay-grid .line-pay-date { grid-column: 1 / -1; }
+    #linePaidTime { font-variant-numeric: tabular-nums; letter-spacing: .04em; }
     .line-paynote { margin: 0; color: var(--danger); font-size: .9rem; min-height: 0; }
     .line-paynote:empty { display: none; }
     .line-slip-btn { height: auto; min-height: 48px; }
@@ -661,7 +689,6 @@
     .line-dlg::backdrop { background: rgba(0,0,0,.45); }
     .line-dlg label { display: grid; gap: 4px; margin-bottom: 10px; }
     .line-dlg input { font: inherit; font-size: 1.05rem; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
-    @media (max-width: 380px) { .line-pay-grid { grid-template-columns: 1fr; } }
   `;
   document.head.appendChild(css);
 
