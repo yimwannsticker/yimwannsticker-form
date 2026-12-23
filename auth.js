@@ -194,6 +194,13 @@
     }).catch(() => {});
   }
 
+  // แถบเมนูไอคอนด้านล่าง (มือถือ)
+  if (!window.__navLoaded) {
+    const s = document.createElement("script");
+    s.src = "nav.js?t=" + Date.now();
+    document.body.appendChild(s);
+  }
+
   // หน้า "ของฉัน" + เครื่องมือเจ้าของร้าน
   if (!window.__meLoaded) {
     const s = document.createElement("script");

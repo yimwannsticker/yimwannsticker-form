@@ -36,6 +36,7 @@
     }
     if (UI().rerender) UI().rerender();
     if (!view.hidden) render();
+    window.dispatchEvent(new CustomEvent("reprintchange"));
   }
   async function post(body) {
     let res;
@@ -310,7 +311,7 @@
     } catch (err) { b.disabled = false; toast(err.message); }
   });
 
-  window.Reprint = { itemBtn, bind, load, kindOf };
+  window.Reprint = { itemBtn, bind, load, kindOf, count: () => new Set(pending().map((x) => norm(x.sku))).size };
 
   const css = document.createElement("style");
   css.textContent = `
