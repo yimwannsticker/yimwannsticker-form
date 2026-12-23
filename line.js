@@ -25,6 +25,12 @@
   let paidTouched = false;
   let slipData = "";    // รูปสลิป (data URL ย่อแล้ว) ที่จะอัปพร้อมออเดอร์
   let closedMonths = {};
+  // 1 ออเดอร์มีได้หลายรายการ (เช่น A5 + A3 หรือหลายประเภท) · ช่องกรอกด้านบน = รายการที่กำลังกรอก
+  let cart = [];        // รายการที่เพิ่มไว้แล้ว { id?, job, type, qty, free, unit }
+  let editIdx = -1;     // ดึงรายการที่เท่าไหร่ของ cart ขึ้นมาแก้ (-1 = รายการใหม่)
+  let editorId = "";    // รหัสแถวเดิมของรายการในช่องกรอก (ตอนแก้ออเดอร์เก่า)
+  let serverMulti = false;
+  const gid = (o) => o.group || o.id;
   const VAT = Number(CFG.LINE_VAT_RATE) || 0;
   const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const isOwner = () => !!(window.AUTH && window.AUTH.isOwner && window.AUTH.isOwner());
@@ -73,6 +79,7 @@
       orders = data.orders;
       prices = data.prices || {};
       closedMonths = data.closed || {};
+      serverMulti = data.multi === true;
       loadedMonth = month;
       $("#lineCustomers").innerHTML = (data.customers || []).map((c) => `<option value="${esc(c)}"></option>`).join("");
       $("#lineTypes").innerHTML = (data.types || []).filter((t) => !MATS.includes(t)).map((c) => `<option value="${esc(c)}"></option>`).join("");
@@ -93,18 +100,38 @@
   }
 
   // ---------------- รายการ ----------------
+  // รวมแถวที่อยู่กลุ่มเดียวกันเป็น 1 ออเดอร์
+  function groupsOf(rows) {
+    const map = new Map();
+    rows.forEach((o) => {
+      const k = gid(o);
+      let g = map.get(k);
+      if (!g) {
+        g = { id: k, firstId: o.id, date: o.date, at: o.at, customer: o.customer, by: o.by, pay: o.pay, slip: o.slip, paid: o.paid, paidAt: o.paidAt,
+          amount: 0, vat: 0, ship: 0, refund: 0, refundNote: "", items: [] };
+        map.set(k, g);
+      }
+      g.items.push(o);
+      g.amount = r2(g.amount + o.amount); g.vat = r2(g.vat + (o.vat || 0)); g.ship = r2(g.ship + (o.ship || 0)); g.refund = r2(g.refund + (o.refund || 0));
+      if (o.refundNote) g.refundNote = o.refundNote;
+      if (o.at > g.at) g.at = o.at;
+    });
+    return [...map.values()];
+  }
+  const itemLine = (o) => `${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}`;
+
   function renderList() {
     const box = $("#lineList");
-    const list = orders.slice().sort((a, b) => (a.date === b.date ? (a.at < b.at ? 1 : -1) : a.date < b.date ? 1 : -1));
-    const sales = list.reduce((a, o) => a + o.amount, 0);
-    const ship = list.reduce((a, o) => a + o.ship, 0);
+    const list = groupsOf(orders).sort((a, b) => (a.date === b.date ? (a.at < b.at ? 1 : -1) : a.date < b.date ? 1 : -1));
+    const sales = orders.reduce((a, o) => a + o.amount, 0);
+    const ship = orders.reduce((a, o) => a + o.ship, 0);
     const sheets = { A5: 0, A3: 0 };
-    list.forEach((o) => { sheets[o.job] = (sheets[o.job] || 0) + o.qty + (o.free || 0); });
-    const freeAll = list.reduce((a, o) => a + (o.free || 0), 0);
+    orders.forEach((o) => { sheets[o.job] = (sheets[o.job] || 0) + o.qty + (o.free || 0); });
+    const freeAll = orders.reduce((a, o) => a + (o.free || 0), 0);
     $("#lineExport").disabled = !list.length;
     if (!list.length) { box.innerHTML = `<p class="hint">ยังไม่มีออเดอร์ Line ของ${esc(label($("#lineMonth").value))}</p>`; return; }
     const closed = closedMonths[$("#lineMonth").value];
-    const pend = list.filter((o) => !o.pay).length;
+    const pend = list.filter((g) => !g.pay).length;
     box.innerHTML = `
       ${closed ? `<p class="line-closed">🔒 ปิดยอดคอมเดือนนี้แล้ว (โดย ${esc(closed.by)}) · แก้ได้เฉพาะเจ้าของร้าน</p>` : ""}
       <div class="line-total">
@@ -113,15 +140,20 @@
         <div><b>${money(ship)}</b><span>ค่าส่ง (ไม่นับในยอด)</span></div>
       </div>
       <p class="line-paystat">✅ ตรวจยอดโอนแล้ว ${list.length - pend} · ⏳ รอตรวจ ${pend} <span class="muted">(เจ้าของร้านตรวจกับ statement ธนาคาร)</span></p>
-      <ul class="line-list">${list.map((o) => { const can = (!window.AUTH || window.AUTH.canTouch(o.by)) && (!closed || isOwner()); return `
-        <li class="${editing === o.id ? "editing" : ""}">
-          <${can ? `button type="button" data-edit="${esc(o.id)}" title="แตะเพื่อแก้ไข"` : `div title="กรอกโดย ${esc(o.by)} (แก้ได้เฉพาะคนกรอกหรือเจ้าของร้าน)"`} class="line-row">
-            <span class="line-date">${esc(dayLabel(o.date))}</span>
-            <span class="line-main"><b>${esc(o.customer)}</b><span class="muted">${esc(o.job)}${o.type ? " · " + esc(o.type) : ""} · ${o.qty} แผ่น × ${money(o.unit)}${o.free ? ` · 🎁 แถม ${o.free}` : ""}${o.ship ? ` · ส่ง ${money(o.ship)}` : ""}${o.by ? ` · โดย ${esc(o.by)}` : ""}</span>
-              <span class="line-badges">${o.pay ? `<i class="ok">✅ ตรวจยอดโอนแล้ว</i>` : `<i class="wait">⏳ รอตรวจยอดโอน</i>`}${o.slip ? `<i>🧾 มีสลิป</i>` : ""}${o.paid != null && Math.abs(o.paid - r2(o.amount + (o.vat || 0) + o.ship)) > 0.009 ? `<i class="warn">โอน ${money(o.paid)}</i>` : ""}${o.refund ? `<i class="warn">↩️ คืน ${money(o.refund)}</i>` : ""}</span></span>
-            <span class="line-amt">${money(o.amount)}</span>
+      <ul class="line-list">${list.map((g) => {
+        const can = (!window.AUTH || window.AUTH.canTouch(g.by)) && (!closed || isOwner());
+        const multi = g.items.length > 1;
+        const due = r2(g.amount + g.vat + g.ship);
+        const meta = [multi ? "" : itemLine(g.items[0]), g.ship ? `ส่ง ${money(g.ship)}` : "", g.by ? `โดย ${esc(g.by)}` : ""].filter(Boolean).join(" · ");
+        return `
+        <li class="${editing === g.id ? "editing" : ""}">
+          <${can ? `button type="button" data-edit="${esc(g.id)}" title="แตะเพื่อแก้ไข"` : `div title="กรอกโดย ${esc(g.by)} (แก้ได้เฉพาะคนกรอกหรือเจ้าของร้าน)"`} class="line-row">
+            <span class="line-date">${esc(dayLabel(g.date))}</span>
+            <span class="line-main"><b>${esc(g.customer)}</b>${multi ? `<span class="line-items">${g.items.map((o) => `<span>• ${itemLine(o)}</span>`).join("")}</span>` : ""}<span class="muted">${meta}</span>
+              <span class="line-badges">${multi ? `<i>📦 ${g.items.length} รายการ</i>` : ""}${g.pay ? `<i class="ok">✅ ตรวจยอดโอนแล้ว</i>` : `<i class="wait">⏳ รอตรวจยอดโอน</i>`}${g.slip ? `<i>🧾 มีสลิป</i>` : ""}${g.paid != null && Math.abs(g.paid - due) > 0.009 ? `<i class="warn">โอน ${money(g.paid)}</i>` : ""}${g.refund ? `<i class="warn">↩️ คืน ${money(g.refund)}</i>` : ""}</span></span>
+            <span class="line-amt">${money(g.amount)}</span>
           </${can ? "button" : "div"}>
-          ${can ? `<button type="button" class="line-del" data-del="${esc(o.id)}" aria-label="ลบ">✕</button>` : `<span class="line-del" aria-hidden="true"></span>`}
+          ${can ? `<button type="button" class="line-del" data-del="${esc(g.id)}" aria-label="ลบ">✕</button>` : `<span class="line-del" aria-hidden="true"></span>`}
         </li>`; }).join("")}
       </ul>
       <p class="hint">แตะที่ออเดอร์เพื่อแก้ไข</p>`;
@@ -157,13 +189,117 @@
     $("#lineType").hidden = pick !== OTHER;
   }
 
+  // ---------------- รายการในออเดอร์ ----------------
+  const editorFilled = () => $("#lineQty").value !== "";
+  function itemFromEditor() {
+    return { id: editorId || "", job: job(), type: typeValue(), qty: num($("#lineQty").value), free: num($("#lineFree").value) || 0, unit: num($("#lineUnit").value) };
+  }
+  function editorError() {
+    const it = itemFromEditor();
+    if (!it.job) return "เลือกงาน A5 หรือ A3";
+    if (!it.type) return "เลือกประเภทสติกเกอร์";
+    if (!(it.qty > 0) || $("#lineUnit").value === "" || !(it.unit >= 0) || !(it.free >= 0)) return "ใส่จำนวนแผ่นและราคาให้ถูกต้อง";
+    return "";
+  }
+  // รายการทั้งหมดของออเดอร์ = ที่เพิ่มไว้ + ที่กำลังกรอก (ถ้ากรอกจำนวนแล้ว)
+  function allItems() {
+    const out = cart.slice();
+    if (editorFilled()) {
+      const it = itemFromEditor();
+      if (editIdx >= 0) out.splice(Math.min(editIdx, out.length), 0, it); else out.push(it);
+    }
+    return out;
+  }
+  function clearItem() {
+    document.querySelectorAll('input[name="lineJob"]').forEach((r) => { r.checked = false; });
+    setType("");
+    ["#lineQty", "#lineFree", "#lineUnit"].forEach((s) => { $(s).value = ""; });
+    editorId = "";
+    editIdx = -1;
+    unitTouched = false;
+    $("#lineRateNote").textContent = "";
+  }
+  function loadItem(it, idx) {
+    document.querySelectorAll('input[name="lineJob"]').forEach((r) => { r.checked = r.value === it.job; });
+    setType(it.type);
+    $("#lineQty").value = it.qty;
+    $("#lineFree").value = it.free || "";
+    $("#lineUnit").value = it.unit;
+    editorId = it.id || "";
+    editIdx = idx;
+    unitTouched = true; // คงราคาเดิมไว้ จนกว่าจะกด "ใช้ราคาตามเรท"
+  }
+  // เก็บรายการในช่องกรอกเข้าออเดอร์ แล้วล้างช่องไว้กรอกรายการถัดไป
+  function commitEditor() {
+    const err = editorError();
+    if (err) { toast(err); return false; }
+    const it = itemFromEditor();
+    if (editIdx >= 0) cart.splice(Math.min(editIdx, cart.length), 0, it); else cart.push(it);
+    clearItem();
+    renderCart();
+    suggestShip();
+    renderSum();
+    return true;
+  }
+  function editItem(i) {
+    const it = cart[i];
+    if (!it) return;
+    if (editorFilled() && !commitEditor()) return;
+    const j = cart.indexOf(it);
+    cart.splice(j, 1);
+    loadItem(it, j);
+    renderCart();
+    suggestUnit();
+    $("#lineItemHead").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  function renderCart() {
+    const box = $("#lineItems");
+    box.hidden = !cart.length;
+    box.innerHTML = cart.length ? `<span class="line-label">📦 รายการในออเดอร์นี้ (${cart.length})</span>` + cart.map((it, i) => `
+      <div class="line-item-row">
+        <button type="button" class="line-item-main" data-it="${i}" title="แตะเพื่อแก้รายการนี้"><span><b>${esc(it.job)}</b> ${esc(it.type)} · ${it.qty} แผ่น × ${money(it.unit)}${it.free ? ` · 🎁 ${it.free}` : ""}</span><b>${money(r2(it.qty * it.unit))}</b></button>
+        <button type="button" class="line-item-del" data-itdel="${i}" aria-label="เอารายการนี้ออก">✕</button>
+      </div>`).join("") : "";
+    box.querySelectorAll("[data-it]").forEach((b) => b.addEventListener("click", () => editItem(Number(b.dataset.it))));
+    box.querySelectorAll("[data-itdel]").forEach((b) => b.addEventListener("click", () => {
+      cart.splice(Number(b.dataset.itdel), 1);
+      if (editIdx > cart.length) editIdx = cart.length;
+      renderCart(); suggestShip(); renderSum();
+    }));
+    const head = $("#lineItemHead");
+    const n = editIdx >= 0 ? editIdx + 1 : cart.length + 1;
+    head.hidden = !cart.length && editIdx < 0;
+    head.innerHTML = editIdx >= 0 ? `✏️ แก้รายการที่ ${n}` : `➕ รายการที่ ${n} <span class="muted">(ถ้ามี · ไม่มีแล้วกดบันทึกได้เลย)</span>`;
+    $("#lineAddItem").textContent = editIdx >= 0 ? "✓ เก็บรายการนี้" : "➕ เพิ่มอีกรายการ";
+  }
+  // ค่าส่งของทั้งออเดอร์: งานไหนถึงจำนวนส่งฟรี = ส่งฟรี · ไม่ถึง = ค่าส่งตามเรท (A5)
+  function suggestShip() {
+    if (shipTouched) return;
+    const tot = {};
+    allItems().forEach((it) => { if (it.job && it.qty > 0) tot[it.job] = (tot[it.job] || 0) + it.qty; });
+    let free = false, ship = null;
+    Object.keys(tot).forEach((j) => {
+      const cfg = (CFG.LINE_RATES || {})[j];
+      if (!cfg) return;
+      if (cfg.freeShipFrom != null && tot[j] >= cfg.freeShipFrom) free = true;
+      else if (cfg.shipBelow != null) ship = Math.max(ship || 0, cfg.shipBelow);
+    });
+    if (free) $("#lineShip").value = "";
+    else if (ship != null) $("#lineShip").value = ship;
+  }
+
   function renderSum() {
-    const qty = num($("#lineQty").value), unit = num($("#lineUnit").value), ship = num($("#lineShip").value) || 0, free = num($("#lineFree").value) || 0;
-    const amt = qty > 0 && unit >= 0 ? qty * unit : 0;
-    const vat = r2(amt * VAT);
+    const its = allItems().filter((it) => it.qty > 0 && it.unit >= 0);
+    const ship = num($("#lineShip").value) || 0;
+    const amt = r2(its.reduce((a, it) => a + it.qty * it.unit, 0));
+    const vat = r2(its.reduce((a, it) => a + r2(it.qty * it.unit * VAT), 0));
+    const free = its.reduce((a, it) => a + (it.free || 0), 0);
+    const send = {};
+    its.forEach((it) => { send[it.job] = (send[it.job] || 0) + it.qty + (it.free || 0); });
+    const sendTxt = Object.keys(send).map((j) => `${j} ${send[j]}`).join(" · ");
     const due = r2(amt + vat + ship);
     $("#lineSum").innerHTML = amt || ship
-      ? `ยอดขาย <b>${money(amt)}</b>${vat ? ` + VAT ${money(vat)}` : ""}${ship ? ` + ค่าส่ง ${money(ship)}` : ""}${vat || ship ? ` = ลูกค้าจ่าย <b>${money(due)}</b>` : ""}${free ? `<br>🎁 แถม ${free} แผ่น (ไม่คิดเงิน) · ส่งทั้งหมด ${qty + free} แผ่น` : ""}`
+      ? `${its.length > 1 ? `<span class="line-sum-n">${its.length} รายการ</span> ` : ""}ยอดขาย <b>${money(amt)}</b>${vat ? ` + VAT ${money(vat)}` : ""}${ship ? ` + ค่าส่ง ${money(ship)}` : ""}${vat || ship ? ` = ลูกค้าจ่าย <b>${money(due)}</b>` : ""}${free ? `<br>🎁 แถม ${free} แผ่น (ไม่คิดเงิน)` : ""}${free || its.length > 1 ? `${free ? " · " : "<br>"}ส่งทั้งหมด ${sendTxt} แผ่น` : ""}`
       : "";
     if ($("#linePaid") && !paidTouched) $("#linePaid").value = due ? due : "";
     if ($("#linePaid")) {
@@ -193,10 +329,11 @@
       const p = r ? r.unit : prices[job() + "|" + typeValue()];
       if (p != null) $("#lineUnit").value = p;
     }
-    if (r && !shipTouched && qty > 0 && (r.free || r.ship != null)) $("#lineShip").value = r.free ? "" : r.ship;
+    suggestShip();
     if (!r) note.textContent = "";
     else {
-      const label = `เรท ${job()}${r.all ? "" : " " + typeValue()}${r.min > 0 ? ` (${r.min}+ แผ่น)` : ""} = ${r.unit} บาท/แผ่น${r.free ? " · ส่งฟรี" : r.ship ? ` · ค่าส่ง ${r.ship} บาท` : ""}`;
+      const shipTxt = cart.length ? "" : r.free ? " · ส่งฟรี" : r.ship ? ` · ค่าส่ง ${r.ship} บาท` : "";
+      const label = `เรท ${job()}${r.all ? "" : " " + typeValue()}${r.min > 0 ? ` (${r.min}+ แผ่น)` : ""} = ${r.unit} บาท/แผ่น${shipTxt}`;
       const differs = num($("#lineUnit").value) !== r.unit;
       note.innerHTML = differs
         ? `${esc(label)} <button type="button" class="btn small ghost" id="lineUseRate">ใช้ราคาตามเรท</button>`
@@ -210,10 +347,10 @@
   function resetForm(keepDate) {
     const date = $("#lineDate").value;
     $("#lineForm").reset();
-    setType("");
+    cart = [];
+    clearItem();
     $("#lineDate").value = keepDate && date ? date : ymd(new Date());
     editing = null;
-    unitTouched = false;
     shipTouched = false;
     paidTouched = false;
     setSlip("");
@@ -221,29 +358,29 @@
     if ($("#lineRefund")) $("#lineRefund").hidden = true;
     $("#lineSave").textContent = "บันทึกออเดอร์";
     $("#lineCancel").hidden = true;
-    $("#lineRateNote").textContent = "";
+    renderCart();
     renderSum();
   }
 
   function startEdit(id) {
-    const o = orders.find((x) => x.id === id);
-    if (!o) return;
+    const g = groupsOf(orders).find((x) => x.id === id);
+    if (!g) return;
+    resetForm();
     editing = id;
-    $("#lineCustomer").value = o.customer;
-    document.querySelectorAll('input[name="lineJob"]').forEach((r) => { r.checked = r.value === o.job; });
-    setType(o.type);
-    $("#lineQty").value = o.qty;
-    $("#lineFree").value = o.free || "";
-    $("#lineUnit").value = o.unit;
-    $("#lineShip").value = o.ship || "";
-    $("#lineDate").value = o.date;
-    paidTouched = o.paid != null;
-    $("#linePaid").value = o.paid != null ? o.paid : "";
-    $("#linePaidAt").value = o.paidAt ? o.paidAt.replace(" ", "T") : "";
-    setSlip("", o.slip);
+    const its = g.items.map((o) => ({ id: o.id, job: o.job, type: o.type, qty: o.qty, free: o.free || 0, unit: o.unit }));
+    if (its.length === 1) loadItem(its[0], -1); // รายการเดียว: ขึ้นในช่องกรอกเหมือนเดิม
+    else cart = its;
+    $("#lineCustomer").value = g.customer;
+    $("#lineShip").value = g.ship || "";
+    $("#lineDate").value = g.date;
+    paidTouched = g.paid != null;
+    $("#linePaid").value = g.paid != null ? g.paid : "";
+    $("#linePaidAt").value = g.paidAt ? g.paidAt.replace(" ", "T") : "";
+    setSlip("", g.slip);
     $("#lineRefund").hidden = false;
-    $("#lineRefund").textContent = o.refund ? `↩️ คืนเงินแล้ว ${money(o.refund)} (แก้)` : "↩️ บันทึกคืนเงิน";
-    unitTouched = true; shipTouched = true; // ออเดอร์เก่า: คงราคาเดิมไว้ จนกว่าจะกด "ใช้ราคาตามเรท"
+    $("#lineRefund").textContent = g.refund ? `↩️ คืนเงินแล้ว ${money(g.refund)} (แก้)` : "↩️ บันทึกคืนเงิน";
+    shipTouched = true; // ออเดอร์เก่า: คงค่าส่งเดิมไว้
+    renderCart();
     suggestUnit();
     $("#lineSave").textContent = "บันทึกการแก้ไข";
     $("#lineCancel").hidden = false;
@@ -254,33 +391,37 @@
 
   async function save(e) {
     e.preventDefault();
+    if (editorFilled() || !cart.length) {
+      const err = editorError();
+      if (err) { toast((cart.length ? `รายการที่ ${editIdx >= 0 ? editIdx + 1 : cart.length + 1}: ` : "") + err); return; }
+    }
+    const items = allItems();
+    if (items.length > 1 && !serverMulti) { toast("ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน ถึงจะบันทึกหลายรายการได้"); return; }
+    items.forEach((it) => { it.vat = r2(it.qty * it.unit * VAT); });
+    const first = items[0];
     const order = {
-      id: editing || "",
+      group: editing || "",
+      id: items.length === 1 ? first.id || "" : "",
       date: $("#lineDate").value,
       customer: $("#lineCustomer").value.trim(),
-      job: job(),
-      type: typeValue(),
-      qty: num($("#lineQty").value),
-      free: num($("#lineFree").value) || 0,
-      unit: num($("#lineUnit").value),
       ship: num($("#lineShip").value) || 0,
       paid: $("#linePaid").value === "" ? "" : num($("#linePaid").value),
       paidAt: $("#linePaidAt").value || "",
+      items,
+      // ช่องแบบเก่า (เผื่อ Code.gs ยังไม่อัปเดต)
+      job: first.job, type: first.type, qty: first.qty, free: first.free, unit: first.unit, vat: first.vat,
     };
-    order.vat = r2(order.qty * order.unit * VAT);
     if (slipData) order.slipData = slipData;
-    if (!order.job) { toast("เลือกงาน A5 หรือ A3"); return; }
-    if (!order.type) { toast("เลือกประเภทสติกเกอร์"); return; }
-    if (!(order.qty > 0) || !(order.unit >= 0) || !(order.free >= 0)) { toast("ใส่จำนวนแผ่นและราคาให้ถูกต้อง"); return; }
     if (order.paid !== "" && !(order.paid >= 0)) { toast("ยอดโอนไม่ถูกต้อง"); return; }
+    const total = r2(items.reduce((a, it) => a + it.qty * it.unit, 0));
     const btn = $("#lineSave");
     btn.disabled = true;
     const was = btn.textContent;
     btn.textContent = "กำลังบันทึก…";
     try {
       await post({ action: "line_save", by: currentName(), order });
-      toast(editing ? "✅ แก้ไขออเดอร์แล้ว" : `✅ บันทึกออเดอร์ ${order.customer} ${money(order.qty * order.unit)}`);
-      prices[order.job + "|" + order.type] = order.unit;
+      toast(editing ? "✅ แก้ไขออเดอร์แล้ว" : `✅ บันทึกออเดอร์ ${order.customer} ${money(total)}${items.length > 1 ? ` (${items.length} รายการ)` : ""}`);
+      items.forEach((it) => { prices[it.job + "|" + it.type] = it.unit; });
       const m = order.date.slice(0, 7);
       if ($("#lineMonth").value !== m && [...$("#lineMonth").options].some((x) => x.value === m)) $("#lineMonth").value = m;
       resetForm(true);
@@ -296,10 +437,12 @@
   }
 
   async function remove(id) {
-    const o = orders.find((x) => x.id === id);
-    if (!o || !confirm(`ลบออเดอร์ของ ${o.customer} (${o.qty} แผ่น ${money(o.amount)})?`)) return;
+    const g = groupsOf(orders).find((x) => x.id === id);
+    if (!g) return;
+    const desc = g.items.map((o) => `${o.job} ${o.qty} แผ่น`).join(" + ");
+    if (!confirm(`ลบออเดอร์ของ ${g.customer} (${desc} ${money(g.amount)})?`)) return;
     try {
-      await post({ action: "line_delete", id, by: currentName() });
+      await post({ action: "line_delete", id: g.firstId, group: g.id, by: currentName() });
       toast("ลบแล้ว (สำเนาอยู่ในแท็บ ออเดอร์ไลน์-ลบแล้ว)");
       if (editing === id) resetForm();
       await load();
@@ -331,15 +474,23 @@
     const X = window.XLSX;
     // แผ่น 1: รูปแบบเดียวกับหมวด "-- Line --" ในไฟล์ full_month ของ Dashboard
     const dash = [["Platform", "Order Date", "Order ID", "Buyer", "SKU", "Quantity", "Gross", "Fee", "Net"]];
-    list.forEach((o, i) => dash.push(["Line", `${o.date} 00:00`, `LINE${o.date.replace(/-/g, "")}-${i + 1}`, o.customer, o.job, o.qty, o.amount, 0, o.amount]));
+    const gi = new Map(); // เลขออเดอร์: รายการในออเดอร์เดียวกันใช้เลขเดียวกัน
+    list.forEach((o) => { if (!gi.has(gid(o))) gi.set(gid(o), gi.size + 1); });
+    const oid = (o) => `LINE${o.date.replace(/-/g, "")}-${gi.get(gid(o))}`;
+    list.forEach((o) => dash.push(["Line", `${o.date} 00:00`, oid(o), o.customer, o.job, o.qty, o.amount, 0, o.amount]));
     const tq = list.reduce((a, o) => a + o.qty, 0), tg = Math.round(list.reduce((a, o) => a + o.amount, 0) * 100) / 100;
     dash.push(["", "", "", "", "Line Subtotal", tq, tg, 0, tg]);
     // แผ่น 2: รายละเอียดครบทุกช่อง
-    const detail = [["วันที่", "ลูกค้า", "งาน", "ประเภทสติกเกอร์", "จำนวนแผ่น (คิดเงิน)", "แถม (แผ่น)", "ราคาต่อหน่วย", "ยอดขาย (ไม่รวมค่าส่ง)", "ค่าส่ง", "รวมค่าส่ง", "บันทึกโดย", "ยอดโอน", "เวลาโอน", "ตรวจยอดโอน", "คืนเงิน"]];
-    list.forEach((o) => detail.push([o.date, o.customer, o.job, o.type, o.qty, o.free || 0, o.unit, o.amount, o.ship, o.total, o.by,
-      o.paid != null ? o.paid : "", o.paidAt || "", o.pay === "bank" ? "ตรงกับธนาคาร" : o.pay === "manual" ? "เจ้าของยืนยัน" : "รอตรวจ", o.refund || ""]));
+    const detail = [["วันที่", "ลูกค้า", "งาน", "ประเภทสติกเกอร์", "จำนวนแผ่น (คิดเงิน)", "แถม (แผ่น)", "ราคาต่อหน่วย", "ยอดขาย (ไม่รวมค่าส่ง)", "ค่าส่ง", "รวมค่าส่ง", "บันทึกโดย", "ยอดโอน", "เวลาโอน", "ตรวจยอดโอน", "คืนเงิน", "เลขออเดอร์"]];
+    const seen = new Set(); // ยอดโอน/สถานะ แสดงที่แถวแรกของออเดอร์ (ไม่นับซ้ำ)
+    list.forEach((o) => {
+      const head = !seen.has(gid(o));
+      seen.add(gid(o));
+      detail.push([o.date, o.customer, o.job, o.type, o.qty, o.free || 0, o.unit, o.amount, o.ship, o.total, o.by,
+        head && o.paid != null ? o.paid : "", head ? o.paidAt || "" : "", head ? (o.pay === "bank" ? "ตรงกับธนาคาร" : o.pay === "manual" ? "เจ้าของยืนยัน" : "รอตรวจ") : "", o.refund || "", oid(o)]);
+    });
     const ts = Math.round(list.reduce((a, o) => a + o.ship, 0) * 100) / 100;
-    detail.push(["รวม", "", "", "", tq, list.reduce((a, o) => a + (o.free || 0), 0), "", tg, ts, Math.round((tg + ts) * 100) / 100, "", "", "", "", ""]);
+    detail.push(["รวม", "", "", "", tq, list.reduce((a, o) => a + (o.free || 0), 0), "", tg, ts, Math.round((tg + ts) * 100) / 100, "", "", "", "", "", `${gi.size} ออเดอร์`]);
     const wb = X.utils.book_new();
     const s1 = X.utils.aoa_to_sheet(dash);
     s1["!cols"] = [8, 16, 18, 22, 8, 10, 10, 6, 10].map((w) => ({ wch: w }));
@@ -410,7 +561,7 @@
     });
   }
   function refundDialog() {
-    const o = orders.find((x) => x.id === editing);
+    const o = groupsOf(orders).find((x) => x.id === editing);
     if (!o) return;
     const d = document.createElement("dialog");
     d.className = "line-dlg";
@@ -430,7 +581,7 @@
       if (!ok) return;
       if (!(amt >= 0)) return toast("ยอดคืนเงินไม่ถูกต้อง");
       try {
-        await post({ action: "line_refund", id: o.id, amount: amt, note });
+        await post({ action: "line_refund", id: o.firstId, group: o.id, amount: amt, note });
         toast(amt ? `บันทึกคืนเงิน ${money(amt)} แล้ว` : "ยกเลิกการคืนเงินแล้ว");
         resetForm(true);
         await load();
@@ -438,8 +589,58 @@
     });
     d.showModal();
   }
+  // ช่องรายการในออเดอร์ + ปุ่มเพิ่มรายการ (สร้างจาก JS: index.html ในมือถืออาจเป็นไฟล์เก่า)
+  function buildItems() {
+    if ($("#lineItems")) return;
+    const cust = $("#lineCustomer").closest("label");
+    const box = document.createElement("div");
+    box.className = "line-wide line-items-box";
+    box.id = "lineItems";
+    box.hidden = true;
+    cust.after(box);
+    const head = document.createElement("p");
+    head.className = "line-wide line-item-head";
+    head.id = "lineItemHead";
+    head.hidden = true;
+    box.after(head);
+    // ลำดับ: จำนวน | แถม · ราคา | ปุ่มเพิ่มรายการ · เรท · ค่าส่ง | วันที่ · การโอน
+    const unitL = $("#lineUnit").closest("label"), shipL = $("#lineShip").closest("label"), dateL = $("#lineDate").closest("label");
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "btn ghost line-add-item";
+    add.id = "lineAddItem";
+    add.textContent = "➕ เพิ่มอีกรายการ";
+    unitL.after(add);
+    add.after($("#lineRateNote"));
+    $("#lineRateNote").after(shipL);
+    shipL.after(dateL);
+    dateL.classList.remove("line-wide");
+    if ($("#linePay")) dateL.after($("#linePay"));
+    // ตรวจเองตอนบันทึก (มีรายการในออเดอร์แล้ว ช่องกรอกว่างได้)
+    ["#lineQty", "#lineUnit"].forEach((s) => { $(s).required = false; });
+    document.querySelectorAll('input[name="lineJob"]').forEach((r) => { r.required = false; });
+    add.addEventListener("click", () => {
+      if (!editorFilled() && editIdx < 0) { toast("กรอกรายการนี้ก่อน (งาน ประเภท จำนวน ราคา)"); return; }
+      if (commitEditor()) head.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
   const css = document.createElement("style");
   css.textContent = `
+    .line-items-box { display: grid; gap: 6px; }
+    .line-items-box[hidden], .line-item-head[hidden] { display: none; }
+    .line-item-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 6px; }
+    .line-item-main { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; font: inherit; color: var(--text);
+      padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--bg); cursor: pointer; }
+    .line-item-main b:last-child { white-space: nowrap; }
+    .line-item-del { border: 0; border-radius: 12px; background: var(--bg); color: var(--danger); font-size: 1.1rem; cursor: pointer; }
+    .line-item-head { margin: 6px 0 0; padding-top: 10px; border-top: 2px dashed var(--border); font-weight: 700; }
+    .line-add-item { align-self: end; height: auto; min-height: 48px; white-space: normal; line-height: 1.2; }
+    .line-items { display: grid; gap: 1px; font-size: .9rem; margin: 2px 0; }
+    .line-item-head .muted { font-weight: 400; font-size: .88rem; }
+    .line-actions { flex-wrap: wrap; }
+    .line-actions .btn { flex: 1 1 auto; height: auto; min-height: 48px; }
+    .line-actions #lineSave { flex-basis: 100%; }
+    .line-sum-n { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--bg); font-weight: 700; }
     .line-pay { display: grid; gap: 8px; padding: 12px; border-radius: 14px; background: var(--bg); }
     .line-pay-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px; }
     .line-pay-grid label { display: grid; gap: 4px; }
@@ -466,6 +667,7 @@
 
   // ---------------- init ----------------
   buildPay();
+  buildItems();
   renderMonths();
   renderTypes();
   resetForm();

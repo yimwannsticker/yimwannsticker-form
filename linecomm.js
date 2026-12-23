@@ -101,6 +101,7 @@
     try { data = await get({ action: "line_comm", month }); }
     catch (err) { el.innerHTML = `<p class="pack-warn">${esc(err.message)}</p>`; return; }
     if (ownerMonth !== month) return;
+    data.orders = groupOrders(data.orders || []);
     if (deposits) match = matchAll(data.orders, deposits);
     draw(el);
   }
@@ -134,12 +135,34 @@
     el.onclick = (e) => onClick(e, el);
   }
 
+  // 1 ออเดอร์มีได้หลายรายการ (หลายแถว กลุ่มเดียวกัน) → รวมเป็น 1 ออเดอร์ต่อการโอน 1 ครั้ง
+  function groupOrders(rows) {
+    const map = new Map();
+    rows.forEach((r) => {
+      const k = r.group || r.id;
+      let g = map.get(k);
+      if (!g) {
+        g = Object.assign({}, r, { id: k, group: k, amount: 0, vat: 0, ship: 0, refund: 0, items: [] });
+        map.set(k, g);
+      }
+      g.amount = Math.round((g.amount + r.amount) * 100) / 100;
+      g.vat = Math.round((g.vat + (r.vat || 0)) * 100) / 100;
+      g.ship = Math.round((g.ship + (r.ship || 0)) * 100) / 100;
+      g.refund = Math.round((g.refund + (r.refund || 0)) * 100) / 100;
+      if (r.refundNote && !g.refundNote) g.refundNote = r.refundNote;
+      g.edits = Math.max(g.edits || 0, r.edits || 0);
+      g.items.push(r);
+    });
+    return [...map.values()].map((g) => Object.assign(g, { expected: g.paid != null ? g.paid : Math.round((g.amount + g.vat + g.ship) * 100) / 100 }));
+  }
+  const itemsText = (o) => (o.items && o.items.length > 1 ? o.items.map((i) => `${i.job} ${i.qty}`).join(" + ") : "");
+
   function matchHTML(pend) {
     if (!match) {
       return pend.length ? `<p class="lc-pend">⏳ รอตรวจ ${pend.length} ออเดอร์</p>` : `<p class="lc-ok">✅ ตรวจยอดโอนครบทุกออเดอร์แล้ว</p>`;
     }
     const m = match;
-    const row = (o, extra) => `<li><span class="lc-o"><b>${esc(o.customer)}</b><span class="muted">${esc(dayTH(o.date))}${o.paidAt ? " · โอน " + esc(o.paidAt.slice(11)) : ""} · ยอดที่ต้องโอน ${baht(o.expected)}</span></span>${extra || ""}</li>`;
+    const row = (o, extra) => `<li><span class="lc-o"><b>${esc(o.customer)}</b><span class="muted">${esc(dayTH(o.date))}${itemsText(o) ? " · " + esc(itemsText(o)) : ""}${o.paidAt ? " · โอน " + esc(o.paidAt.slice(11)) : ""} · ยอดที่ต้องโอน ${baht(o.expected)}</span></span>${extra || ""}</li>`;
     return `
       <p class="lc-src">อ่านจาก statement: เงินเข้า ${m.depositCount} รายการ (${esc(m.range)})</p>
       ${m.pairs.length ? `<div class="lc-box ok"><h4>✅ ตรงกับธนาคาร ${m.pairs.length} ออเดอร์ (${baht(m.pairs.reduce((s, p) => s + p.o.amount, 0))})</h4>
@@ -170,8 +193,10 @@
     os.forEach((o) => {
       const who = `${esc(o.customer)} · ${esc(dayTH(o.date))} · ${baht(o.amount)} · โดย ${esc(o.by || "-")}`;
       if (o.edits) out.push({ title: `แก้หลังบันทึก ${o.edits} ครั้ง`, html: who });
-      const r = rateFor(o.job, o.type, o.qty);
-      if (r != null && o.unit < r - 0.001) out.push({ title: `ราคาต่ำกว่าเรท (${num(o.unit)} < ${num(r)} บาท/แผ่น)`, html: who });
+      (o.items || [o]).forEach((it) => {
+        const r = rateFor(it.job, it.type, it.qty);
+        if (r != null && it.unit < r - 0.001) out.push({ title: `ราคาต่ำกว่าเรท ${it.job} (${num(it.unit)} < ${num(r)} บาท/แผ่น)`, html: who });
+      });
       const created = o.created ? new Date(o.created) : null;
       if (created) {
         const [y, m, dd] = o.date.split("-").map(Number);
