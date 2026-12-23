@@ -265,15 +265,16 @@
     </form>`;
   }
 
-  // ---------------- เพิ่มการ์ด: ทุก SKU การ์ดขึ้นมาให้กดจำนวน ----------------
+  // ---------------- เพิ่มการ์ด: การ์ดทุกลาย (ไม่แยกขนาดแพ็ค) กดจำนวนเป็นแผ่น A3 ----------------
   let cardCache = null;
   async function cardPanel() {
     const d = document.createElement("dialog");
     d.className = "rp-cards";
-    const counts = {};
+    const counts = {};   // ลาย → จำนวนแผ่น A3
     let q = "";
     d.innerHTML = `<div class="rpc-wrap">
       <div class="rpc-head"><h2>🃏 เพิ่มการ์ด</h2><button type="button" class="rpc-x" data-x aria-label="ปิด">✕</button></div>
+      <p class="rpc-hint">กดจำนวน <b>แผ่น A3</b> ที่ต้องปริ้น (1 แผ่น = การ์ด ${RULES.cardsPerA3} ใบ)</p>
       <input class="rpc-search" placeholder="ค้นหาลาย เช่น BOW / NY" />
       <div class="rpc-list"><p class="hint">กำลังโหลดรายการการ์ด…</p></div>
       <div class="rpc-foot"><div class="rpc-sum"></div><button type="button" class="btn primary" data-rpc-add disabled>เพิ่มเข้ารายการปริ้น</button></div>
@@ -286,35 +287,35 @@
         const res = await fetch(`${API}?action=reprint_cards`);
         const data = await res.json();
         if (!data.ok || !Array.isArray(data.cards)) throw new Error(data.auth ? "ล็อคอินก่อน" : "ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน");
-        cardCache = data.cards;
+        // รวมเป็นลายเดียว ไม่แยกแพ็ค 25 / 50 / 100 ใบ
+        const m = new Map();
+        data.cards.forEach((c) => { const k = cardDesign(c.sku); if (!m.has(k)) m.set(k, { design: k, code: c.code }); });
+        cardCache = [...m.values()].sort((a, b) => String(a.code).localeCompare(String(b.code), "th", { numeric: true }) || a.design.localeCompare(b.design, "th", { numeric: true }));
       }
     } catch (err) { listEl.innerHTML = `<p class="pack-warn">${esc(err.message)}</p>`; return; }
     const cards = cardCache;
-    const packLabel = (c) => { const m = c.sku.match(/,?\s*((แพ็ค\s*)?\d+\s*ใบ.*)$/); return m ? m[1] : `${c.per} ใบ`; };
     const draw = () => {
-      const shown = cards.filter((c) => !q || c.sku.toLowerCase().includes(q));
-      if (!cards.length) { listEl.innerHTML = `<p class="hint">ยังไม่พบการ์ดในประวัติออเดอร์ ใช้ “➕ เพิ่มเอง” แทน (ชื่อที่มีคำว่า “ใบ” เช่น 01-BOW1-04,แพ็ค 25 ใบ)</p>`; return; }
+      const shown = cards.filter((c) => !q || c.design.toLowerCase().includes(q));
+      if (!cards.length) { listEl.innerHTML = `<p class="hint">ยังไม่พบการ์ดในประวัติออเดอร์ ใช้ “➕ เพิ่มเอง” แทน</p>`; return; }
       let lastCode = "";
       listEl.innerHTML = shown.map((c) => {
         const head = c.code !== lastCode ? `<div class="rpc-code">ตะกร้า ${esc(c.code)}</div>` : "";
         lastCode = c.code;
-        const n = counts[c.sku] || 0;
+        const n = counts[c.design] || 0;
         return `${head}<div class="rpc-row${n ? " on" : ""}">
-          <span class="rpc-name"><b>${esc(cardDesign(c.sku))}</b><span class="rpc-pack">${esc(packLabel(c))}</span></span>
-          <span class="rpc-step"><button type="button" data-m="${esc(c.sku)}" aria-label="ลด"${n ? "" : " disabled"}>−</button><b>${n}</b><button type="button" data-p="${esc(c.sku)}" aria-label="เพิ่ม">+</button></span>
+          <span class="rpc-name"><b>${esc(c.design)}</b><span class="rpc-pack">${n ? `${n} แผ่น A3 = ${n * RULES.cardsPerA3} ใบ` : "การ์ด"}</span></span>
+          <span class="rpc-step"><button type="button" data-m="${esc(c.design)}" aria-label="ลด"${n ? "" : " disabled"}>−</button><b>${n}</b><button type="button" data-p="${esc(c.design)}" aria-label="เพิ่ม">+</button></span>
         </div>`;
       }).join("") || `<p class="hint">ไม่พบลายที่ค้นหา</p>`;
       sum();
     };
     const sum = () => {
-      const chosen = cards.filter((c) => counts[c.sku]);
-      const byDesign = {};
-      chosen.forEach((c) => { const k = cardDesign(c.sku); byDesign[k] = (byDesign[k] || 0) + counts[c.sku] * c.per; });
-      const total = Object.values(byDesign).reduce((a, b) => a + b, 0);
-      const a3 = Object.values(byDesign).reduce((a, b) => a + Math.ceil(b / RULES.cardsPerA3), 0);
-      $(".rpc-sum", d).innerHTML = chosen.length ? `<b>${chosen.length} รายการ</b> · การ์ด ${total} ใบ → <b>${a3} A3</b>` : `<span class="muted">กด + ที่ลายที่ต้องปริ้น</span>`;
-      $("[data-rpc-add]", d).disabled = !chosen.length;
-      $("[data-rpc-add]", d).textContent = chosen.length ? `เพิ่ม ${chosen.length} รายการ` : "เพิ่มเข้ารายการปริ้น";
+      const chosen = cards.filter((c) => counts[c.design]);
+      const a3 = chosen.reduce((t, c) => t + counts[c.design], 0);
+      $(".rpc-sum", d).innerHTML = chosen.length ? `<b>${chosen.length} ลาย</b> · รวม <b>${a3} แผ่น A3</b>` : `<span class="muted">กด + ที่ลายที่ต้องปริ้น</span>`;
+      const btn = $("[data-rpc-add]", d);
+      btn.disabled = !chosen.length;
+      btn.textContent = chosen.length ? `เพิ่ม ${chosen.length} ลาย` : "เพิ่มเข้ารายการปริ้น";
     };
     draw();
     $(".rpc-search", d).addEventListener("input", (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
@@ -327,12 +328,12 @@
       if (m) { counts[m.dataset.m] = Math.max(0, (counts[m.dataset.m] || 0) - 1); draw(); return; }
       const add = e.target.closest("[data-rpc-add]");
       if (!add) return;
-      const chosen = cards.filter((c) => counts[c.sku]);
+      const chosen = cards.filter((c) => counts[c.design]);
       add.disabled = true; add.textContent = "กำลังเพิ่ม…";
       try {
-        await post({ action: "reprint_add", items: chosen.map((c) => ({ sku: c.sku, code: c.code, qty: counts[c.sku] * c.per, kind: "card", perA3: RULES.cardsPerA3, note: "เพิ่มการ์ด" })) });
+        await post({ action: "reprint_add", items: chosen.map((c) => ({ sku: c.design, code: c.code, qty: counts[c.design] * RULES.cardsPerA3, kind: "card", perA3: RULES.cardsPerA3, note: "เพิ่มการ์ด" })) });
         close();
-        toast(`เพิ่มการ์ด ${chosen.length} รายการแล้ว`);
+        toast(`เพิ่มการ์ด ${chosen.length} ลายแล้ว`);
         await load();
       } catch (err) { add.disabled = false; sum(); toast(err.message); }
     });
@@ -427,10 +428,11 @@
   .rp-cards { border: 0; padding: 0; width: min(560px, 100vw); max-width: 100vw; height: min(92vh, 900px); max-height: 100dvh; border-radius: 20px; background: var(--surface); color: var(--text); }
   .rp-cards::backdrop { background: rgba(0,0,0,.45); }
   @media (max-width: 600px) { .rp-cards { width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; } }
-  .rpc-wrap { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; height: 100%; }
+  .rpc-wrap { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; height: 100%; }
   .rpc-head { display: flex; justify-content: space-between; align-items: center; padding: max(14px, env(safe-area-inset-top)) 16px 6px; }
   .rpc-head h2 { margin: 0; font-size: 1.3rem; }
   .rpc-x { font: inherit; font-size: 1.3rem; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--bg); color: var(--text); cursor: pointer; }
+  .rpc-hint { margin: 0 16px 6px; font-size: .92rem; color: var(--muted); }
   .rpc-search { font: inherit; font-size: 1.05rem; margin: 4px 16px 8px; padding: 11px 14px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
   .rpc-list { overflow-y: auto; padding: 0 16px 12px; -webkit-overflow-scrolling: touch; }
   .rpc-code { font-size: .82rem; font-weight: 700; color: var(--muted); margin: 12px 0 4px; }
