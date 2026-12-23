@@ -436,6 +436,7 @@
                 ${isNote(it) ? `<span class="pack-qty">?<small>ดูในระบบ</small></span>` : `<span class="pack-qty">×${esc(it.qty)}<small>แผ่น</small></span>`}
                 <span class="pack-check" aria-hidden="true"></span>
               </button>
+              ${!isNote(it) && !done && window.Reprint ? window.Reprint.itemBtn(o, it) : ""}
             </li>`; }).join("")}
         </ul>
         ${done
@@ -469,6 +470,7 @@
     if (btnNext) btnNext.addEventListener("click", () => { current = null; renderResult(); startScan(); });
     const btnCancel = $("#packCancel");
     if (btnCancel) btnCancel.addEventListener("click", () => { current = null; renderResult(); startScan(); });
+    if (window.Reprint) window.Reprint.bind(box, o);
     if (scroll) box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -715,4 +717,12 @@
       pull();
     } else if (scanner || cameraWanted) stopScan();
   });
+
+  // ให้หน้า "ปริ้นเพิ่ม" (reprint.js) ใช้รูปลาย/ชื่อ SKU แบบเดียวกับหน้าเช็คแพ็ค
+  window.PackUI = { skuOf, codeBox, colorOf, openZoom, rerender: () => { if (current) renderResult(); } };
+  if (!window.Reprint) {
+    const s = document.createElement("script");
+    s.src = "reprint.js?t=" + Date.now();
+    document.body.appendChild(s);
+  }
 })();

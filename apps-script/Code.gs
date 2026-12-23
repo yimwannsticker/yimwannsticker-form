@@ -89,6 +89,7 @@ function doGet(e) {
       if (p.action === 'admin_log') return json_(adminLog_(p));
     }
     if (p.action === 'line_comm') return json_(lineComm_(user, p.month));
+    if (p.action === 'reprint_list') return json_(reprintList_());
     return doGetInner_(e, user);
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -289,6 +290,8 @@ const AUDIT_LABELS = {
   pack_upload: 'อัปใบปะ', pack_done: 'แพ็คเสร็จ', pack_undo: 'ยกเลิกการแพ็ค',
   sales_target: 'ตั้งเป้ายอดขาย', sales_daily: 'อัปยอดรายวัน', sales_upsert: 'อัปยอดขาย',
   line_save: 'บันทึกออเดอร์ Line', line_delete: 'ลบออเดอร์ Line', line_refund: 'บันทึกคืนเงิน Line',
+  reprint_add: 'บันทึกแผ่นขาด (ปริ้นเพิ่ม)', reprint_update: 'แก้จำนวนแผ่นขาด', reprint_delete: 'ลบรายการปริ้นเพิ่ม',
+  reprint_done: 'ปริ้นเพิ่มเสร็จ', reprint_undo: 'ยกเลิก "ปริ้นแล้ว"',
   waste_save: 'บันทึกงานเสีย', waste_delete: 'ลบงานเสีย',
 };
 
@@ -314,6 +317,7 @@ function audit_(user, body, res) {
     detail = [o.month, o.who, o.cause, o.material, o.color, o.sheets_a3 + ' แผ่น'].join(' · '); after = o;
   }
   else if (a === 'waste_delete') detail = AUDIT_.before ? [AUDIT_.before.who, AUDIT_.before.cause, AUDIT_.before.sheets_a3 + ' แผ่น'].join(' · ') : body.id;
+  else if (/^reprint_/.test(a)) { detail = res.detail || ''; }
   if (AUDIT_.after) after = AUDIT_.after;
   log_(user, label, detail, AUDIT_.before || '', after);
 }
@@ -642,6 +646,107 @@ function lineSaveSlip_(dataUrl, id, date, customer) {
   return file.getUrl();
 }
 
+// ================= ปริ้นเพิ่ม (แผ่นที่ขาดตอนจัดออเดอร์) =================
+// 1 แถว = ลาย 1 ลายที่ขาดในออเดอร์ 1 กล่อง (หรือเพิ่มเองไม่ผูกออเดอร์)
+// ชนิด: a5 = แผ่น A5 (4 แผ่น = 1 A3) · card = การ์ด (จำนวนใบ, 25 ใบ = 1 A3) · big = ลายใหญ่ (จำนวนชิ้น, ต่อ A3 ตามช่อง "ต่อ A3")
+const REPRINT_NAME = 'ปริ้นเพิ่ม';
+const REPRINT_HEADER = ['รหัส', 'บันทึกเมื่อ', 'บันทึกโดย', 'เลขพัสดุ', 'ลาย (SKU)', 'ตะกร้า', 'จำนวน', 'ชนิด', 'ต่อ A3',
+  'สถานะ', 'ปริ้นโดย', 'ปริ้นเมื่อ', 'หมายเหตุ'];
+
+function reprintSheet_() {
+  const sh = getSheet_(REPRINT_NAME, REPRINT_HEADER);
+  sh.getRange('A:A').setNumberFormat('@');
+  sh.getRange('D:D').setNumberFormat('@');
+  sh.getRange('F:F').setNumberFormat('@');
+  return sh;
+}
+
+function reprintRec_(r) {
+  const iso = v => v instanceof Date ? v.toISOString() : (v ? String(v) : '');
+  return { id: String(r[0]), at: iso(r[1]), by: String(r[2] || ''), tracking: String(r[3] || ''), sku: String(r[4] || ''),
+    code: String(r[5] || ''), qty: Number(r[6]) || 0, kind: String(r[7] || 'a5'), perA3: Number(r[8]) || 4,
+    done: String(r[9]) === 'ปริ้นแล้ว', doneBy: String(r[10] || ''), doneAt: iso(r[11]), note: String(r[12] || '') };
+}
+
+function reprintRows_(sh) {
+  const last = sh.getLastRow();
+  return last < 2 ? [] : sh.getRange(2, 1, last - 1, REPRINT_HEADER.length).getValues();
+}
+
+// ค้างปริ้นทั้งหมด + ที่ปริ้นแล้วใน 7 วันล่าสุด
+function reprintList_() {
+  const since = Date.now() - 7 * 86400000;
+  const all = reprintRows_(reprintSheet_()).filter(r => r[0]).map(reprintRec_);
+  return { ok: true, items: all.filter(o => !o.done || (o.doneAt && new Date(o.doneAt).getTime() >= since)) };
+}
+
+function reprintPost_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = reprintSheet_();
+    const rows = reprintRows_(sh);
+    const findRow = id => { for (let i = 0; i < rows.length; i++) if (String(rows[i][0]) === String(id)) return i + 2; return 0; };
+    const kindOk = k => ['a5', 'card', 'big'].indexOf(k) >= 0;
+    if (body.action === 'reprint_add') {
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return { ok: false, error: 'ไม่มีรายการ' };
+      const names = [];
+      items.forEach(it => {
+        const sku = String(it.sku || '').trim().slice(0, 200);
+        const qty = Math.round(Number(it.qty) || 0);
+        if (!sku || !(qty > 0)) return;
+        const kind = kindOk(it.kind) ? it.kind : 'a5';
+        const perA3 = Math.max(1, Math.round(Number(it.perA3) || (kind === 'card' ? 25 : kind === 'big' ? 1 : 4)));
+        const tracking = String(it.tracking || '').trim();
+        // ลายเดิมในกล่องเดิมที่ยังไม่ปริ้น → แก้จำนวนแทนการเพิ่มแถวซ้ำ
+        let r = 0;
+        if (tracking) for (let i = 0; i < rows.length; i++) {
+          if (String(rows[i][3]) === tracking && String(rows[i][4]) === sku && String(rows[i][9]) !== 'ปริ้นแล้ว') { r = i + 2; break; }
+        }
+        if (r) {
+          sh.getRange(r, 7, 1, 3).setValues([[qty, kind, perA3]]);
+          rows[r - 2][6] = qty;
+        } else {
+          const row = ['P' + Date.now() + Math.random().toString(36).slice(2, 6), new Date(), body.by || '', tracking, sku,
+            String(it.code || ''), qty, kind, perA3, '', '', '', String(it.note || '').slice(0, 200)];
+          sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, 1, row.length).setValues([row]);
+          rows.push(row);
+        }
+        names.push(sku + ' ×' + qty);
+      });
+      if (!names.length) return { ok: false, error: 'ใส่ลายและจำนวนให้ถูกต้อง' };
+      return { ok: true, detail: names.join(', ') };
+    }
+    if (body.action === 'reprint_update' || body.action === 'reprint_delete') {
+      const r = findRow(body.id);
+      if (!r) return { ok: true, missing: true };
+      const o = reprintRec_(rows[r - 2]);
+      AUDIT_.before = o;
+      const qty = Math.round(Number(body.qty) || 0);
+      if (body.action === 'reprint_delete' || qty <= 0) { sh.deleteRow(r); return { ok: true, detail: o.sku + ' ×' + o.qty }; }
+      sh.getRange(r, 7).setValue(qty);
+      if (body.note != null) sh.getRange(r, 13).setValue(String(body.note).slice(0, 200));
+      return { ok: true, detail: o.sku + ' ' + o.qty + ' → ' + qty };
+    }
+    if (body.action === 'reprint_done' || body.action === 'reprint_undo') {
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const done = body.action === 'reprint_done';
+      const names = [];
+      ids.forEach(id => {
+        const r = findRow(id);
+        if (!r) return;
+        sh.getRange(r, 10, 1, 3).setValues([done ? ['ปริ้นแล้ว', body.by || '', new Date()] : ['', '', '']]);
+        names.push(String(rows[r - 2][4]) + ' ×' + rows[r - 2][6]);
+      });
+      return names.length ? { ok: true, detail: names.join(', ') } : { ok: true, missing: true };
+    }
+    return { ok: false, error: 'unknown action' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function doGetInner_(e, user) {
   try {
     if (e && e.parameter && e.parameter.action === 'pack_list') return json_(packList_());
@@ -713,6 +818,7 @@ function doPostInner_(body, user) {
     if (body.action === 'line_save') return json_(lineSave_(body));
     if (body.action === 'line_delete') return json_(lineDelete_(body));
     if (body.action === 'line_refund') return json_(lineRefund_(body));
+    if (/^reprint_/.test(body.action)) return json_(reprintPost_(body));
     if (body.action === 'waste_save') return json_(wasteSave_(body));
     if (body.action === 'waste_delete') return json_(wasteDelete_(body));
 
