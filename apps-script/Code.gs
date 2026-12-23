@@ -292,7 +292,7 @@ const AUDIT_LABELS = {
   sales_target: 'ตั้งเป้ายอดขาย', sales_daily: 'อัปยอดรายวัน', sales_upsert: 'อัปยอดขาย',
   line_save: 'บันทึกออเดอร์ Line', line_delete: 'ลบออเดอร์ Line', line_refund: 'บันทึกคืนเงิน Line',
   reprint_add: 'บันทึกแผ่นขาด (ปริ้นเพิ่ม)', reprint_update: 'แก้จำนวนแผ่นขาด', reprint_delete: 'ลบรายการปริ้นเพิ่ม',
-  reprint_done: 'ปริ้นเพิ่มเสร็จ', reprint_undo: 'ยกเลิก "ปริ้นแล้ว"',
+  reprint_done: 'ปริ้นเพิ่มเสร็จ', reprint_undo: 'ยกเลิก "ปริ้นแล้ว"', reprint_card_add: 'เพิ่มลายการ์ดใหม่',
   waste_save: 'บันทึกงานเสีย', waste_delete: 'ลบงานเสีย',
 };
 
@@ -683,20 +683,22 @@ function reprintList_() {
 
 // การ์ดทุก SKU ที่เคยมีในออเดอร์ (ใบปะที่อัปโหลด) + ที่เคยเพิ่มในรายการปริ้นเพิ่ม · ชื่อมี "25 ใบ" / "100 ใบ" = การ์ด
 function reprintCards_() {
-  const isCard = s => /\d+\s*ใบ/.test(s);
+  // การ์ด = ชื่อมี "25 ใบ" หรือ "แพ็ค25" / "แพ็ค 100"
+  const isCard = s => /\d+\s*ใบ|แพ็ค\s*\d+/.test(s);
+  const perOf = k => Number((k.match(/(\d+)\s*ใบ/) || k.match(/แพ็ค\s*(\d+)/) || [])[1]) || 25;
   const norm = s => String(s || '').normalize('NFC').replace(/\u0E4D\u0E32/g, '\u0E33').replace(/\s+/g, ' ').replace(/\s*,\s*/g, ',').trim();
   const seen = {};
   const add = (sku, code) => {
     const k = norm(sku);
     if (!k || !isCard(k) || /ตำหนิ|ตําหนิ/.test(k)) return;
-    if (!seen[k]) seen[k] = { sku: k, code: String(code || k.split('-')[0]), per: Number((k.match(/(\d+)\s*ใบ/) || [])[1]) || 1, n: 0 };
+    if (!seen[k]) seen[k] = { sku: k, code: String(code || k.split('-')[0]), per: perOf(k), n: 0 };
     seen[k].n++;
   };
   [PACK_NAME, PACK_NAME + '-ล้างแล้ว'].forEach(name => {
     const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
     if (!sh || sh.getLastRow() < 2) return;
     sh.getRange(2, 9, sh.getLastRow() - 1, 1).getValues().forEach(r => {
-      if (!r[0] || String(r[0]).indexOf('ใบ') < 0) return;
+      if (!r[0] || !/ใบ|แพ็ค/.test(String(r[0]))) return;
       try {
         JSON.parse(r[0]).forEach(it => {
           const seller = /^(Order ID|Package ID)\s*:/i.test(it.sellerSku || '') ? '' : it.sellerSku;
@@ -705,11 +707,22 @@ function reprintCards_() {
       } catch (err) {}
     });
   });
-  reprintRows_(reprintSheet_()).forEach(r => { if (String(r[7]) === 'card') add(r[4], r[5]); });
+  // การ์ดที่เคยเพิ่มในรายการปริ้นเพิ่ม (ชนิด card) + รายการการ์ดที่เพิ่มเอง (แท็บ "รายการการ์ด")
+  const addDesign = (sku, code) => {
+    const k = norm(sku);
+    if (!k) return;
+    if (!seen[k]) seen[k] = { sku: k, code: String(code || k.split('-')[0]), per: Number((k.match(/(\d+)\s*ใบ/) || [])[1]) || 25, n: 0 };
+  };
+  reprintRows_(reprintSheet_()).forEach(r => { if (String(r[7]) === 'card') addDesign(r[4], r[5]); });
+  const csh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CARD_LIST_NAME);
+  if (csh && csh.getLastRow() > 1) csh.getRange(2, 1, csh.getLastRow() - 1, 2).getValues().forEach(r => { if (r[0]) addDesign(r[0], r[1]); });
   const cards = Object.keys(seen).map(k => seen[k])
     .sort((a, b) => a.code.localeCompare(b.code, 'th', { numeric: true }) || a.sku.localeCompare(b.sku, 'th', { numeric: true }));
   return { ok: true, cards: cards };
 }
+
+const CARD_LIST_NAME = 'รายการการ์ด';
+const CARD_LIST_HEADER = ['ลายการ์ด', 'ตะกร้า', 'เพิ่มโดย', 'เพิ่มเมื่อ'];
 
 function reprintPost_(body) {
   const lock = LockService.getScriptLock();
@@ -748,6 +761,18 @@ function reprintPost_(body) {
       });
       if (!names.length) return { ok: false, error: 'ใส่ลายและจำนวนให้ถูกต้อง' };
       return { ok: true, detail: names.join(', ') };
+    }
+    if (body.action === 'reprint_card_add') {
+      const design = String(body.design || '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!design) return { ok: false, error: 'ใส่ชื่อลายการ์ด' };
+      const csh = getSheet_(CARD_LIST_NAME, CARD_LIST_HEADER);
+      csh.getRange('A:B').setNumberFormat('@');
+      const last = csh.getLastRow();
+      const have = last < 2 ? [] : csh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]).toLowerCase());
+      if (have.indexOf(design.toLowerCase()) < 0) {
+        csh.getRange(Math.max(last, 1) + 1, 1, 1, 4).setValues([[design, String(body.code || design.split('-')[0]), body.by || '', new Date()]]);
+      }
+      return { ok: true, detail: design };
     }
     if (body.action === 'reprint_update' || body.action === 'reprint_delete') {
       const r = findRow(body.id);

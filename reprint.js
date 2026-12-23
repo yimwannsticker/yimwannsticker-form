@@ -51,7 +51,7 @@
   // การ์ด: ชื่อมี "25 ใบ" / "แพ็ค 100 ใบ" → 1 หน่วยที่สั่ง = n ใบ · ลายใหญ่: ตาม PRINT_RULES.big · นอกนั้น A5
   function kindOf(sku) {
     const s = norm(sku);
-    const card = s.match(/(\d+)\s*ใบ/);
+    const card = s.match(/(\d+)\s*ใบ/) || s.match(/แพ็ค\s*(\d+)/); // "25 ใบ" หรือ "แพ็ค25"
     if (card) return { kind: "card", per: Number(card[1]) || 1, perA3: RULES.cardsPerA3, unit: "ใบ", orderUnit: "แพ็ค" };
     for (const b of RULES.big || []) {
       try { if (new RegExp(b.match, "i").test(s)) return { kind: "big", per: 1, perA3: b.perA3 || 1, unit: "ชิ้น", orderUnit: "ชิ้น", label: b.label }; } catch {}
@@ -173,7 +173,7 @@
   });
 
   // การ์ด: ลายเดียวกันคนละขนาดแพ็ค (25 / 100 ใบ) ปริ้นรวมกัน → ตัดส่วน "แพ็ค 25 ใบ" ออก
-  const cardDesign = (sku) => norm(sku).replace(/\s*,\s*/g, ",").replace(/,?\s*(แพ็ค\s*)?\d+\s*ใบ.*$/, "").trim() || norm(sku);
+  const cardDesign = (sku) => norm(sku).replace(/\s*,\s*/g, ",").replace(/[,\s]*(แพ็ค\s*\d+(\s*ใบ)?|\d+\s*ใบ).*$/, "").trim() || norm(sku);
   const groupKey = (x) => (x.kind === "card" ? cardDesign(x.sku) : norm(x.sku));
 
   // รวมตามลาย
@@ -293,10 +293,16 @@
         cardCache = [...m.values()].sort((a, b) => String(a.code).localeCompare(String(b.code), "th", { numeric: true }) || a.design.localeCompare(b.design, "th", { numeric: true }));
       }
     } catch (err) { listEl.innerHTML = `<p class="pack-warn">${esc(err.message)}</p>`; return; }
-    const cards = cardCache;
+    let cards = cardCache;
     const draw = () => {
       const shown = cards.filter((c) => !q || c.design.toLowerCase().includes(q));
-      if (!cards.length) { listEl.innerHTML = `<p class="hint">ยังไม่พบการ์ดในประวัติออเดอร์ ใช้ “➕ เพิ่มเอง” แทน</p>`; return; }
+      const rawQ = $(".rpc-search", d).value.trim();
+      // ไม่มีลายที่หา → เพิ่มเป็นการ์ดใหม่ได้เลย (จำไว้ในแท็บ "รายการการ์ด")
+      const addNew = `<div class="rpc-new">
+          ${rawQ && !cards.some((c) => c.design.toLowerCase() === rawQ.toLowerCase())
+            ? `<button type="button" class="btn ghost full" data-newcard="${esc(rawQ)}">➕ เพิ่ม “${esc(rawQ)}” เป็นลายการ์ดใหม่</button>`
+            : `<p class="hint">ไม่มีลายที่ต้องการ? พิมพ์ชื่อลายในช่องค้นหา (เช่น 10-CMNY-01) แล้วกดเพิ่มเป็นลายการ์ดใหม่</p>`}</div>`;
+      if (!cards.length) { listEl.innerHTML = addNew; return; }
       let lastCode = "";
       listEl.innerHTML = shown.map((c) => {
         const head = c.code !== lastCode ? `<div class="rpc-code">ตะกร้า ${esc(c.code)}</div>` : "";
@@ -306,7 +312,7 @@
           <span class="rpc-name"><b>${esc(c.design)}</b><span class="rpc-pack">${n ? `${n} แผ่น A3 = ${n * RULES.cardsPerA3} ใบ` : "การ์ด"}</span></span>
           <span class="rpc-step"><button type="button" data-m="${esc(c.design)}" aria-label="ลด"${n ? "" : " disabled"}>−</button><b>${n}</b><button type="button" data-p="${esc(c.design)}" aria-label="เพิ่ม">+</button></span>
         </div>`;
-      }).join("") || `<p class="hint">ไม่พบลายที่ค้นหา</p>`;
+      }).join("") + addNew;
       sum();
     };
     const sum = () => {
@@ -323,6 +329,20 @@
     d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     d.addEventListener("click", async (e) => {
       if (e.target.closest("[data-x]")) return close();
+      const nb = e.target.closest("[data-newcard]");
+      if (nb) {
+        const design = nb.dataset.newcard.normalize("NFC").replace(/\s+/g, " ").trim();
+        nb.disabled = true; nb.textContent = "กำลังเพิ่ม…";
+        try {
+          await post({ action: "reprint_card_add", design, code: design.split("-")[0] });
+          cards = cardCache = cards.concat([{ design, code: design.split("-")[0] }])
+            .sort((a, b) => String(a.code).localeCompare(String(b.code), "th", { numeric: true }) || a.design.localeCompare(b.design, "th", { numeric: true }));
+          counts[design] = Math.max(1, counts[design] || 0);
+          toast(`เพิ่มลายการ์ด ${design} แล้ว`);
+          draw();
+        } catch (err) { nb.disabled = false; toast(err.message); }
+        return;
+      }
       const p = e.target.closest("[data-p]"), m = e.target.closest("[data-m]");
       if (p) { counts[p.dataset.p] = (counts[p.dataset.p] || 0) + 1; draw(); return; }
       if (m) { counts[m.dataset.m] = Math.max(0, (counts[m.dataset.m] || 0) - 1); draw(); return; }
@@ -436,6 +456,8 @@
   .rpc-search { font: inherit; font-size: 1.05rem; margin: 4px 16px 8px; padding: 11px 14px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
   .rpc-list { overflow-y: auto; padding: 0 16px 12px; -webkit-overflow-scrolling: touch; }
   .rpc-code { font-size: .82rem; font-weight: 700; color: var(--muted); margin: 12px 0 4px; }
+  .rpc-new { margin-top: 12px; }
+  .rpc-new .btn { height: auto; min-height: 50px; white-space: normal; }
   .rpc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 6px; }
   .rpc-row.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--surface)); }
   .rpc-name { display: grid; min-width: 0; }
