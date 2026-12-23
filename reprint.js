@@ -51,7 +51,7 @@
   // การ์ด: ชื่อมี "25 ใบ" / "แพ็ค 100 ใบ" → 1 หน่วยที่สั่ง = n ใบ · ลายใหญ่: ตาม PRINT_RULES.big · นอกนั้น A5
   function kindOf(sku) {
     const s = norm(sku);
-    const card = s.match(/(\d+)\s*ใบ/) || s.match(/แพ็ค\s*(\d+)/); // "25 ใบ" หรือ "แพ็ค25"
+    const card = s.match(/(\d+)\s*ใบ/) || s.match(/(?:แพ็?ค|pack)\s*(\d+)/i); // "25 ใบ" / "แพ็ค25" / "Pack 25"
     if (card) return { kind: "card", per: Number(card[1]) || 1, perA3: RULES.cardsPerA3, unit: "ใบ", orderUnit: "แพ็ค" };
     for (const b of RULES.big || []) {
       try { if (new RegExp(b.match, "i").test(s)) return { kind: "big", per: 1, perA3: b.perA3 || 1, unit: "ชิ้น", orderUnit: "ชิ้น", label: b.label }; } catch {}
@@ -173,7 +173,9 @@
   });
 
   // การ์ด: ลายเดียวกันคนละขนาดแพ็ค (25 / 100 ใบ) ปริ้นรวมกัน → ตัดส่วน "แพ็ค 25 ใบ" ออก
-  const cardDesign = (sku) => norm(sku).replace(/\s*,\s*/g, ",").replace(/[,\s]*(แพ็ค\s*\d+(\s*ใบ)?|\d+\s*ใบ).*$/, "").trim() || norm(sku);
+  // ตัดขนาดแพ็คออก เหลือชื่อลาย: ",แพ็ค25" "-แพ็ค 50" "(แพค25)" "Pack 25" "100 ใบ"
+  const PACK_RE = /[,\s\-–(]*((แพ็?ค|pack)\s*\d+(\s*ใบ)?|\d+\s*ใบ)\)?.*$/i;
+  const cardDesign = (sku) => norm(sku).replace(/\s*,\s*/g, ",").replace(PACK_RE, "").replace(/[,\s\-–]+$/, "").trim() || norm(sku);
   const groupKey = (x) => (x.kind === "card" ? cardDesign(x.sku) : norm(x.sku));
 
   // รวมตามลาย
@@ -299,8 +301,8 @@
       const rawQ = $(".rpc-search", d).value.trim();
       // ไม่มีลายที่หา → เพิ่มเป็นการ์ดใหม่ได้เลย (จำไว้ในแท็บ "รายการการ์ด")
       const addNew = `<div class="rpc-new">
-          ${rawQ && !cards.some((c) => c.design.toLowerCase() === rawQ.toLowerCase())
-            ? `<button type="button" class="btn ghost full" data-newcard="${esc(rawQ)}">➕ เพิ่ม “${esc(rawQ)}” เป็นลายการ์ดใหม่</button>`
+          ${rawQ && !cards.some((c) => c.design.toLowerCase() === cardDesign(rawQ).toLowerCase())
+            ? `<button type="button" class="btn ghost full" data-newcard="${esc(rawQ)}">➕ เพิ่ม “${esc(cardDesign(rawQ))}” เป็นลายการ์ดใหม่</button>`
             : `<p class="hint">ไม่มีลายที่ต้องการ? พิมพ์ชื่อลายในช่องค้นหา (เช่น 10-CMNY-01) แล้วกดเพิ่มเป็นลายการ์ดใหม่</p>`}</div>`;
       if (!cards.length) { listEl.innerHTML = addNew; return; }
       let lastCode = "";
@@ -331,7 +333,7 @@
       if (e.target.closest("[data-x]")) return close();
       const nb = e.target.closest("[data-newcard]");
       if (nb) {
-        const design = nb.dataset.newcard.normalize("NFC").replace(/\s+/g, " ").trim();
+        const design = cardDesign(nb.dataset.newcard); // ไม่เก็บขนาดแพ็ค เอาแค่ชื่อลาย
         nb.disabled = true; nb.textContent = "กำลังเพิ่ม…";
         try {
           await post({ action: "reprint_card_add", design, code: design.split("-")[0] });

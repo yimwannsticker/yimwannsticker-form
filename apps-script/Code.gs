@@ -684,8 +684,8 @@ function reprintList_() {
 // การ์ดทุก SKU ที่เคยมีในออเดอร์ (ใบปะที่อัปโหลด) + ที่เคยเพิ่มในรายการปริ้นเพิ่ม · ชื่อมี "25 ใบ" / "100 ใบ" = การ์ด
 function reprintCards_() {
   // การ์ด = ชื่อมี "25 ใบ" หรือ "แพ็ค25" / "แพ็ค 100"
-  const isCard = s => /\d+\s*ใบ|แพ็ค\s*\d+/.test(s);
-  const perOf = k => Number((k.match(/(\d+)\s*ใบ/) || k.match(/แพ็ค\s*(\d+)/) || [])[1]) || 25;
+  const isCard = s => /\d+\s*ใบ|(แพ็?ค|pack)\s*\d+/i.test(s);
+  const perOf = k => Number((k.match(/(\d+)\s*ใบ/) || k.match(/(?:แพ็?ค|pack)\s*(\d+)/i) || [])[1]) || 25;
   const norm = s => String(s || '').normalize('NFC').replace(/\u0E4D\u0E32/g, '\u0E33').replace(/\s+/g, ' ').replace(/\s*,\s*/g, ',').trim();
   const seen = {};
   const add = (sku, code) => {
@@ -698,7 +698,7 @@ function reprintCards_() {
     const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
     if (!sh || sh.getLastRow() < 2) return;
     sh.getRange(2, 9, sh.getLastRow() - 1, 1).getValues().forEach(r => {
-      if (!r[0] || !/ใบ|แพ็ค/.test(String(r[0]))) return;
+      if (!r[0] || !/ใบ|แพ็?ค|pack/i.test(String(r[0]))) return;
       try {
         JSON.parse(r[0]).forEach(it => {
           const seller = /^(Order ID|Package ID)\s*:/i.test(it.sellerSku || '') ? '' : it.sellerSku;
