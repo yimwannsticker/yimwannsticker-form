@@ -172,11 +172,15 @@
     if (e.detail === "pack") load();
   });
 
+  // การ์ด: ลายเดียวกันคนละขนาดแพ็ค (25 / 100 ใบ) ปริ้นรวมกัน → ตัดส่วน "แพ็ค 25 ใบ" ออก
+  const cardDesign = (sku) => norm(sku).replace(/\s*,\s*/g, ",").replace(/,?\s*(แพ็ค\s*)?\d+\s*ใบ.*$/, "").trim() || norm(sku);
+  const groupKey = (x) => (x.kind === "card" ? cardDesign(x.sku) : norm(x.sku));
+
   // รวมตามลาย
   function groups(list) {
     const m = new Map();
     list.forEach((x) => {
-      const key = norm(x.sku);
+      const key = groupKey(x);
       if (!m.has(key)) m.set(key, { sku: key, code: x.code, kind: x.kind, perA3: x.perA3 || 4, qty: 0, entries: [] });
       const g = m.get(key);
       g.qty += x.qty;
@@ -208,6 +212,7 @@
       <section class="card rp-top">
         <div class="rp-big"><span>ต้องปริ้นเพิ่ม</span><b>${total}</b><span>แผ่น A3</span></div>
         <p class="muted rp-sub">${gs.length} ลาย · ${waiting.length} กล่องรอของ</p>
+        <button type="button" class="btn primary full rp-cardbtn" data-act="cards">🃏 เพิ่มการ์ด (เลือกจากทุกลาย)</button>
         <div class="rp-top-btns">
           <button type="button" class="btn ghost" data-act="copy"${gs.length ? "" : " disabled"}>📋 คัดลอกสรุป</button>
           <button type="button" class="btn ghost" data-act="add">➕ เพิ่มเอง</button>
@@ -220,7 +225,7 @@
           <li>
             ${thumb(g.sku)}
             <span class="rp-main"><b>${esc(g.sku)}</b>
-              <span class="muted">ขาด ${esc(amount(g))}${g.entries.length > 1 ? ` · จาก ${g.entries.length} กล่อง` : ""}${g.entries.some((x) => !x.tracking) ? " · เพิ่มเอง" : ""}</span>
+              <span class="muted">${g.kind === "card" ? "🃏 " : ""}ขาด ${esc(amount(g))}${g.entries.length > 1 ? ` · จาก ${g.entries.length} กล่อง` : ""}${g.entries.some((x) => !x.tracking) ? " · เพิ่มเอง" : ""}</span>
               ${g.spare ? `<span class="rp-spare">${esc(spareTxt(g))} เก็บไว้</span>` : ""}</span>
             <span class="rp-a3"><b>${g.a3}</b><small>A3</small></span>
             <button type="button" class="btn small primary" data-done="${esc(g.sku)}">✓ ปริ้นแล้ว</button>
@@ -260,6 +265,79 @@
     </form>`;
   }
 
+  // ---------------- เพิ่มการ์ด: ทุก SKU การ์ดขึ้นมาให้กดจำนวน ----------------
+  let cardCache = null;
+  async function cardPanel() {
+    const d = document.createElement("dialog");
+    d.className = "rp-cards";
+    const counts = {};
+    let q = "";
+    d.innerHTML = `<div class="rpc-wrap">
+      <div class="rpc-head"><h2>🃏 เพิ่มการ์ด</h2><button type="button" class="rpc-x" data-x aria-label="ปิด">✕</button></div>
+      <input class="rpc-search" placeholder="ค้นหาลาย เช่น BOW / NY" />
+      <div class="rpc-list"><p class="hint">กำลังโหลดรายการการ์ด…</p></div>
+      <div class="rpc-foot"><div class="rpc-sum"></div><button type="button" class="btn primary" data-rpc-add disabled>เพิ่มเข้ารายการปริ้น</button></div>
+    </div>`;
+    document.body.appendChild(d);
+    d.showModal();
+    const listEl = $(".rpc-list", d);
+    try {
+      if (!cardCache) {
+        const res = await fetch(`${API}?action=reprint_cards`);
+        const data = await res.json();
+        if (!data.ok || !Array.isArray(data.cards)) throw new Error(data.auth ? "ล็อคอินก่อน" : "ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน");
+        cardCache = data.cards;
+      }
+    } catch (err) { listEl.innerHTML = `<p class="pack-warn">${esc(err.message)}</p>`; return; }
+    const cards = cardCache;
+    const packLabel = (c) => { const m = c.sku.match(/,?\s*((แพ็ค\s*)?\d+\s*ใบ.*)$/); return m ? m[1] : `${c.per} ใบ`; };
+    const draw = () => {
+      const shown = cards.filter((c) => !q || c.sku.toLowerCase().includes(q));
+      if (!cards.length) { listEl.innerHTML = `<p class="hint">ยังไม่พบการ์ดในประวัติออเดอร์ ใช้ “➕ เพิ่มเอง” แทน (ชื่อที่มีคำว่า “ใบ” เช่น 01-BOW1-04,แพ็ค 25 ใบ)</p>`; return; }
+      let lastCode = "";
+      listEl.innerHTML = shown.map((c) => {
+        const head = c.code !== lastCode ? `<div class="rpc-code">ตะกร้า ${esc(c.code)}</div>` : "";
+        lastCode = c.code;
+        const n = counts[c.sku] || 0;
+        return `${head}<div class="rpc-row${n ? " on" : ""}">
+          <span class="rpc-name"><b>${esc(cardDesign(c.sku))}</b><span class="rpc-pack">${esc(packLabel(c))}</span></span>
+          <span class="rpc-step"><button type="button" data-m="${esc(c.sku)}" aria-label="ลด"${n ? "" : " disabled"}>−</button><b>${n}</b><button type="button" data-p="${esc(c.sku)}" aria-label="เพิ่ม">+</button></span>
+        </div>`;
+      }).join("") || `<p class="hint">ไม่พบลายที่ค้นหา</p>`;
+      sum();
+    };
+    const sum = () => {
+      const chosen = cards.filter((c) => counts[c.sku]);
+      const byDesign = {};
+      chosen.forEach((c) => { const k = cardDesign(c.sku); byDesign[k] = (byDesign[k] || 0) + counts[c.sku] * c.per; });
+      const total = Object.values(byDesign).reduce((a, b) => a + b, 0);
+      const a3 = Object.values(byDesign).reduce((a, b) => a + Math.ceil(b / RULES.cardsPerA3), 0);
+      $(".rpc-sum", d).innerHTML = chosen.length ? `<b>${chosen.length} รายการ</b> · การ์ด ${total} ใบ → <b>${a3} A3</b>` : `<span class="muted">กด + ที่ลายที่ต้องปริ้น</span>`;
+      $("[data-rpc-add]", d).disabled = !chosen.length;
+      $("[data-rpc-add]", d).textContent = chosen.length ? `เพิ่ม ${chosen.length} รายการ` : "เพิ่มเข้ารายการปริ้น";
+    };
+    draw();
+    $(".rpc-search", d).addEventListener("input", (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
+    const close = () => { d.close(); d.remove(); };
+    d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+    d.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-x]")) return close();
+      const p = e.target.closest("[data-p]"), m = e.target.closest("[data-m]");
+      if (p) { counts[p.dataset.p] = (counts[p.dataset.p] || 0) + 1; draw(); return; }
+      if (m) { counts[m.dataset.m] = Math.max(0, (counts[m.dataset.m] || 0) - 1); draw(); return; }
+      const add = e.target.closest("[data-rpc-add]");
+      if (!add) return;
+      const chosen = cards.filter((c) => counts[c.sku]);
+      add.disabled = true; add.textContent = "กำลังเพิ่ม…";
+      try {
+        await post({ action: "reprint_add", items: chosen.map((c) => ({ sku: c.sku, code: c.code, qty: counts[c.sku] * c.per, kind: "card", perA3: RULES.cardsPerA3, note: "เพิ่มการ์ด" })) });
+        close();
+        toast(`เพิ่มการ์ด ${chosen.length} รายการแล้ว`);
+        await load();
+      } catch (err) { add.disabled = false; sum(); toast(err.message); }
+    });
+  }
+
   function summaryText() {
     const gs = groups(pending());
     const d = new Date().toLocaleDateString("th-TH", { day: "numeric", month: "short" });
@@ -291,6 +369,7 @@
     if (!b) return;
     const act = b.dataset.act;
     if (act === "add") { showAdd = !showAdd; render(); if (showAdd) $("#rpAdd input[name=sku]").focus(); return; }
+    if (act === "cards") { cardPanel(); return; }
     if (act === "addcancel") { showAdd = false; render(); return; }
     if (act === "copy") {
       const txt = summaryText();
@@ -299,8 +378,8 @@
       return;
     }
     let ids = [], undo = false;
-    if (b.dataset.done) ids = pending().filter((x) => norm(x.sku) === b.dataset.done).map((x) => x.id);
-    else if (b.dataset.undo) { undo = true; ids = items.filter((x) => x.done && norm(x.sku) === b.dataset.undo).map((x) => x.id); }
+    if (b.dataset.done) ids = pending().filter((x) => groupKey(x) === b.dataset.done).map((x) => x.id);
+    else if (b.dataset.undo) { undo = true; ids = items.filter((x) => x.done && groupKey(x) === b.dataset.undo).map((x) => x.id); }
     else if (act === "alldone") ids = pending().map((x) => x.id);
     if (!ids.length) return;
     b.disabled = true;
@@ -311,7 +390,7 @@
     } catch (err) { b.disabled = false; toast(err.message); }
   });
 
-  window.Reprint = { itemBtn, bind, load, kindOf, count: () => new Set(pending().map((x) => norm(x.sku))).size };
+  window.Reprint = { itemBtn, bind, load, kindOf, count: () => new Set(pending().map(groupKey)).size };
 
   const css = document.createElement("style");
   css.textContent = `
@@ -344,6 +423,29 @@
   .rp-big b { font-size: 3rem; color: var(--primary); line-height: 1.1; }
   .rp-sub { margin: 2px 0 12px; }
   .rp-top-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .rp-cardbtn { height: auto; min-height: 54px; font-size: 1.08rem; margin-bottom: 10px; }
+  .rp-cards { border: 0; padding: 0; width: min(560px, 100vw); max-width: 100vw; height: min(92vh, 900px); max-height: 100dvh; border-radius: 20px; background: var(--surface); color: var(--text); }
+  .rp-cards::backdrop { background: rgba(0,0,0,.45); }
+  @media (max-width: 600px) { .rp-cards { width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; } }
+  .rpc-wrap { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; height: 100%; }
+  .rpc-head { display: flex; justify-content: space-between; align-items: center; padding: max(14px, env(safe-area-inset-top)) 16px 6px; }
+  .rpc-head h2 { margin: 0; font-size: 1.3rem; }
+  .rpc-x { font: inherit; font-size: 1.3rem; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--bg); color: var(--text); cursor: pointer; }
+  .rpc-search { font: inherit; font-size: 1.05rem; margin: 4px 16px 8px; padding: 11px 14px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
+  .rpc-list { overflow-y: auto; padding: 0 16px 12px; -webkit-overflow-scrolling: touch; }
+  .rpc-code { font-size: .82rem; font-weight: 700; color: var(--muted); margin: 12px 0 4px; }
+  .rpc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 6px; }
+  .rpc-row.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--surface)); }
+  .rpc-name { display: grid; min-width: 0; }
+  .rpc-name b { overflow-wrap: anywhere; }
+  .rpc-pack { font-size: .85rem; color: var(--muted); }
+  .rpc-step { display: grid; grid-template-columns: 44px 40px 44px; align-items: center; text-align: center; }
+  .rpc-step button { font: inherit; font-size: 1.5rem; font-weight: 600; height: 44px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--primary); cursor: pointer; }
+  .rpc-step button:disabled { opacity: .35; }
+  .rpc-step b { font-size: 1.3rem; }
+  .rpc-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
+  .rpc-sum { font-size: .95rem; }
+  .rpc-foot .btn { height: auto; min-height: 50px; }
   .rp-top-btns .btn { height: auto; min-height: 50px; }
   .rp-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
   .rp-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 10px; border: 1px solid var(--border); border-radius: 14px; }

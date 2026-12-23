@@ -90,6 +90,7 @@ function doGet(e) {
     }
     if (p.action === 'line_comm') return json_(lineComm_(user, p.month));
     if (p.action === 'reprint_list') return json_(reprintList_());
+    if (p.action === 'reprint_cards') return json_(reprintCards_());
     return doGetInner_(e, user);
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -678,6 +679,36 @@ function reprintList_() {
   const since = Date.now() - 7 * 86400000;
   const all = reprintRows_(reprintSheet_()).filter(r => r[0]).map(reprintRec_);
   return { ok: true, items: all.filter(o => !o.done || (o.doneAt && new Date(o.doneAt).getTime() >= since)) };
+}
+
+// การ์ดทุก SKU ที่เคยมีในออเดอร์ (ใบปะที่อัปโหลด) + ที่เคยเพิ่มในรายการปริ้นเพิ่ม · ชื่อมี "25 ใบ" / "100 ใบ" = การ์ด
+function reprintCards_() {
+  const isCard = s => /\d+\s*ใบ/.test(s);
+  const norm = s => String(s || '').normalize('NFC').replace(/\u0E4D\u0E32/g, '\u0E33').replace(/\s+/g, ' ').replace(/\s*,\s*/g, ',').trim();
+  const seen = {};
+  const add = (sku, code) => {
+    const k = norm(sku);
+    if (!k || !isCard(k) || /ตำหนิ|ตําหนิ/.test(k)) return;
+    if (!seen[k]) seen[k] = { sku: k, code: String(code || k.split('-')[0]), per: Number((k.match(/(\d+)\s*ใบ/) || [])[1]) || 1, n: 0 };
+    seen[k].n++;
+  };
+  [PACK_NAME, PACK_NAME + '-ล้างแล้ว'].forEach(name => {
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    sh.getRange(2, 9, sh.getLastRow() - 1, 1).getValues().forEach(r => {
+      if (!r[0] || String(r[0]).indexOf('ใบ') < 0) return;
+      try {
+        JSON.parse(r[0]).forEach(it => {
+          const seller = /^(Order ID|Package ID)\s*:/i.test(it.sellerSku || '') ? '' : it.sellerSku;
+          add(seller || it.sku, it.code);
+        });
+      } catch (err) {}
+    });
+  });
+  reprintRows_(reprintSheet_()).forEach(r => { if (String(r[7]) === 'card') add(r[4], r[5]); });
+  const cards = Object.keys(seen).map(k => seen[k])
+    .sort((a, b) => a.code.localeCompare(b.code, 'th', { numeric: true }) || a.sku.localeCompare(b.sku, 'th', { numeric: true }));
+  return { ok: true, cards: cards };
 }
 
 function reprintPost_(body) {
