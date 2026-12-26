@@ -402,6 +402,15 @@
     setTimeout(resumeScan, 1200);
   }
 
+  // ชื่อลายยาว: ตัวหลักก่อนจุลภาคตัวหนา · ส่วนหลังจุลภาค (ขนาด/สี) ขึ้นบรรทัดใหม่
+  function skuHTML(sku) {
+    const t = String(sku || "-");
+    const br = (x) => esc(x).replace(/-/g, "-<wbr>"); // ตัดบรรทัดที่ขีด ไม่ตัดกลางคำ
+    const i = t.indexOf(",");
+    if (i < 1) return `<b>${br(t)}</b>`;
+    return `<b>${br(t.slice(0, i))}</b><span class="pack-sku-sub">${esc(t.slice(i + 1).trim())}</span>`;
+  }
+
   function renderResult(scroll) {
     const o = current;
     const box = $("#packResult");
@@ -432,7 +441,7 @@
             <li>
               <button type="button" class="pack-item ${isNote(it) ? "note" : ""} ${c ? "colored" : ""} ${ticked.has(i) || done ? "on" : ""}" data-i="${i}" ${done ? "disabled" : ""}${c ? ` style="--item-bg:${c.bg};--item-fg:${c.fg}"` : ""}>
                 ${codeBox(it)}
-                <span class="pack-sku">${c ? `<span class="pack-color">สี${esc(c.name)}</span>` : ""}<b>${esc(skuOf(it) || "-")}</b><span class="muted">${esc(it.name)}</span></span>
+                <span class="pack-sku">${c ? `<span class="pack-color">สี${esc(c.name)}</span>` : ""}${skuHTML(skuOf(it))}<span class="muted">${esc(it.name)}</span></span>
                 ${isNote(it) ? `<span class="pack-qty">?<small>ดูในระบบ</small></span>` : `<span class="pack-qty">×${esc(it.qty)}<small>แผ่น</small></span>`}
                 <span class="pack-check" aria-hidden="true"></span>
               </button>
@@ -735,6 +744,9 @@
 (function () {
   const css = document.createElement("style");
   css.textContent = `
+    .pack-item { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; }
+    .pack-sku b, .pack-sku-sub { overflow-wrap: break-word; }
+    .pack-sku-sub { font-weight: 600; font-size: .9rem; }
     .pack-foot-total { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 4px 0 12px;
       padding: 10px 14px; border-radius: 14px; background: var(--bg, #eef5f1); color: var(--muted); font-size: .95rem; }
     .pack-foot-total b { color: var(--text); }
