@@ -439,6 +439,10 @@
               ${!isNote(it) && !done && window.Reprint ? window.Reprint.itemBtn(o, it) : ""}
             </li>`; }).join("")}
         </ul>
+        <div class="pack-foot-total">
+          <span>รวม <b>${realCount}${partial ? "+" : ""}</b> รายการ${done ? "" : ` · ติ๊กแล้ว ${ticked.size}/${o.items.length}`}</span>
+          <span class="pack-foot-sheets"><b>${totalSheets}${partial ? "+" : ""}</b> แผ่น</span>
+        </div>
         ${done
           ? `<div class="dialog-actions"><button class="btn ghost" id="packNext" type="button">สแกนกล่องถัดไป</button>${!window.AUTH || window.AUTH.canTouch(o.packedBy) ? `<button class="btn danger" id="packUndo" type="button">ยกเลิกการแพ็ค</button>` : ""}</div>`
           : `<button class="btn primary full big" id="packDone" type="button" ${allTicked ? "" : "disabled"}>${allTicked ? "✅ ครบแล้ว บันทึกการแพ็ค" : `ติ๊กให้ครบก่อน (${ticked.size}/${o.items.length})`}</button>
@@ -725,4 +729,15 @@
     s.src = "reprint.js?t=" + Date.now();
     document.body.appendChild(s);
   }
+})();
+
+// จำนวนรวมใต้รายการในกล่อง (ไม่ต้องเลื่อนขึ้นไปดู) · ใส่ CSS จาก JS เพราะมือถืออาจจำ styles.css เก่า
+(function () {
+  const css = document.createElement("style");
+  css.textContent = `
+    .pack-foot-total { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 4px 0 12px;
+      padding: 10px 14px; border-radius: 14px; background: var(--bg, #eef5f1); color: var(--muted); font-size: .95rem; }
+    .pack-foot-total b { color: var(--text); }
+    .pack-foot-sheets b { font-size: 1.6rem; color: var(--primary); margin-right: 4px; }`;
+  document.head.appendChild(css);
 })();
