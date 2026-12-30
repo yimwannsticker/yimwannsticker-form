@@ -732,10 +732,16 @@
   });
 
   // ให้หน้า "ปริ้นเพิ่ม" (reprint.js) ใช้รูปลาย/ชื่อ SKU แบบเดียวกับหน้าเช็คแพ็ค
-  window.PackUI = { skuOf, codeBox, colorOf, openZoom, rerender: () => { if (current) renderResult(); } };
+  window.PackUI = { skuOf, codeBox, colorOf, openZoom, lookup, post, toast, rerender: () => { if (current) renderResult(); } };
   if (!window.Reprint) {
     const s = document.createElement("script");
     s.src = "reprint.js?t=" + Date.now();
+    document.body.appendChild(s);
+  }
+  // เช็คออเดอร์รอจัดส่ง (packcheck.js)
+  if (!window.PackCheck) {
+    const s = document.createElement("script");
+    s.src = "packcheck.js?t=" + Date.now();
     document.body.appendChild(s);
   }
 })();

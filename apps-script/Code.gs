@@ -288,7 +288,7 @@ function log_(user, action, detail, before, after) {
 
 const AUDIT_LABELS = {
   add: 'บันทึกมิเตอร์', trash: 'ลบมิเตอร์ (ไปถังขยะ)', restore: 'กู้คืนมิเตอร์',
-  pack_upload: 'อัปใบปะ', pack_done: 'แพ็คเสร็จ', pack_undo: 'ยกเลิกการแพ็ค',
+  pack_upload: 'อัปใบปะ', pack_done: 'แพ็คเสร็จ', pack_undo: 'ยกเลิกการแพ็ค', pack_check: 'เช็คออเดอร์รอจัดส่ง',
   sales_target: 'ตั้งเป้ายอดขาย', sales_daily: 'อัปยอดรายวัน', sales_upsert: 'อัปยอดขาย',
   line_save: 'บันทึกออเดอร์ Line', line_delete: 'ลบออเดอร์ Line', line_refund: 'บันทึกคืนเงิน Line',
   reprint_add: 'บันทึกแผ่นขาด (ปริ้นเพิ่ม)', reprint_update: 'แก้จำนวนแผ่นขาด', reprint_delete: 'ลบรายการปริ้นเพิ่ม',
@@ -302,6 +302,7 @@ function audit_(user, body, res) {
   if (a === 'add') { detail = 'รวม ' + Object.keys(body.record.totals || {}).reduce((s, k) => s + (Number(body.record.totals[k]) || 0), 0) + ' แผ่น'; after = body.record.totals; }
   else if (a === 'trash' || a === 'restore') detail = body.id;
   else if (a === 'pack_upload') detail = (body.orders || []).length + ' กล่อง';
+  else if (a === 'pack_check') detail = res.summary ? (body.items || []).length + ' ออเดอร์ · แพ็คแล้ว ' + res.summary.packed + ' · ยังไม่แพ็ค ' + res.summary.waiting + ' · ไม่มีในระบบ ' + res.summary.none : '';
   else if (a === 'pack_done' || a === 'pack_undo') detail = body.tracking;
   else if (a === 'sales_target') { detail = body.month; after = String(body.target || ''); }
   else if (a === 'sales_daily' || a === 'sales_upsert') { detail = (body.months || []).map(m => m.month).join(', '); after = body.months; }
@@ -895,6 +896,7 @@ function doPostInner_(body, user) {
     }
 
     if (body.action === 'pack_upload') return json_(packUpload_(body));
+    if (body.action === 'pack_check') return json_(packCheck_(body));
     if (body.action === 'pack_done') return json_(packDone_(body));
     if (body.action === 'pack_undo') return json_(packUndo_(body));
     if (body.action === 'sales_upsert') return json_(salesUpsert_(body));
@@ -1010,6 +1012,36 @@ function packSearch_(q) {
   if (cs && cs.getLastRow() > 1) scan(cs.getRange(2, 1, cs.getLastRow() - 1, PACK_HEADER.length).getValues(), true);
   results.sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0));
   return { ok: true, results: results };
+}
+
+// เช็คออเดอร์รอจัดส่ง: body.items = [{ o: เลขคำสั่งซื้อ, t: เลขพัสดุ }] (ไม่มีข้อมูลลูกค้า)
+// หาในเช็คแพ็คทุกแถว + แท็บที่ล้างแล้ว · จับคู่ด้วยเลขคำสั่งซื้อก่อน แล้วเลขพัสดุ
+function packCheck_(body) {
+  const norm = v => String(v || '').replace(/^'/, '').replace(/\s+/g, '').toUpperCase();
+  const items = (body.items || []).slice(0, 3000);
+  const byO = {}, byT = {};
+  const add = (rows, cleared) => rows.forEach(r => {
+    const t = norm(r[0]), o = norm(r[1]);
+    if (!t) return;
+    const rec = { tracking: String(r[0]), orderId: String(r[1]).replace(/^'/, ''), packedBy: String(r[6] || ''),
+      packedAt: r[7] ? new Date(r[7]).toISOString() : '', cleared: cleared };
+    // แถวที่แพ็คแล้วชนะแถวที่ยังไม่แพ็ค (กรณีอัปใบปะซ้ำ)
+    const put = (map, k) => { if (k && (!map[k] || (!map[k].packedBy && (rec.packedBy || map[k].cleared)))) map[k] = rec; };
+    put(byO, o); put(byT, t);
+  });
+  const cs = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(PACK_CLEARED_NAME);
+  if (cs && cs.getLastRow() > 1) add(cs.getRange(2, 1, cs.getLastRow() - 1, PACK_HEADER.length).getValues(), true);
+  add(packRows_(packSheet_()), false);
+  const summary = { packed: 0, waiting: 0, none: 0 };
+  const results = items.map(it => {
+    const o = norm(it.o), t = norm(it.t);
+    // วางเลขเอง: ไม่รู้ว่าเป็นเลขอะไร ลองทั้งสองแบบ
+    const hit = (o && (byO[o] || byT[o])) || (t && (byT[t] || byO[t])) || null;
+    const status = !hit ? 'none' : hit.packedBy ? 'packed' : 'waiting';
+    summary[status]++;
+    return hit ? Object.assign({ status: status }, hit) : { status: status };
+  });
+  return { ok: true, results: results, summary: summary };
 }
 
 function packUpload_(body) {
