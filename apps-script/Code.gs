@@ -837,7 +837,7 @@ function doGetInner_(e, user) {
     if (e && e.parameter && e.parameter.action === 'pack_list') return json_(packList_());
     if (e && e.parameter && e.parameter.action === 'pack_search') return json_(packSearch_(e.parameter.q));
     if (e && e.parameter && e.parameter.action === 'line_list') return json_(lineList_(e.parameter.month));
-    if (e && e.parameter && e.parameter.action === 'waste_list') return json_(wasteList_(e.parameter.month));
+    if (e && e.parameter && e.parameter.action === 'waste_list') return json_(wasteList_(e.parameter.month, user));
     if (e && e.parameter && e.parameter.action === 'sales_list') return json_(salesList_(e.parameter.force === '1'));
     const records = readRows_(getSheet_(), HEADER.length).map(toRecord_);
     const trash = readRows_(getSheet_(TRASH_NAME, TRASH_HEADER), TRASH_HEADER.length).map(r => {
@@ -1507,12 +1507,31 @@ function wasteRec_(r) {
     recorded_at: r[8] instanceof Date ? r[8].toISOString() : String(r[8] || ''), recorded_by: String(r[9] || '') };
 }
 
-function wasteList_(month) {
+function wasteList_(month, user) {
   const rows = wasteRows_(wasteSheet_()).filter(r => r[8]).map(wasteRec_);
   const names = {}; // staff1 → ชื่อ (ใช้แสดงในแอพเท่านั้น CSV ยังเป็นรหัส)
   const users = usersMap_();
   Object.keys(users).forEach(k => { if (/^staff[123]$/.test(users[k].staff)) names[users[k].staff] = users[k].name; });
-  return { ok: true, month: month || '', names: names, printed: month ? meterByName_(month) : {}, items: rows.filter(o => !month || o.month === month) };
+  const out = { ok: true, month: month || '', names: names, printed: month ? meterByName_(month) : {}, items: rows.filter(o => !month || o.month === month) };
+  // ต้นทุนงานเสียเป็นเงิน: ส่งให้เจ้าของร้านเท่านั้น
+  if (user && user.owner) out.costs = wasteCosts_();
+  return out;
+}
+
+// แท็บ "ต้นทุนงานเสีย": รหัสวัสดุ | วัสดุ | สี (บาท/แผ่น A3) | ขาวดำ (บาท/แผ่น A3) | หมายเหตุ
+// ตัวเลขต้นทุนเก็บในชีตเท่านั้น (โค้ดนี้อยู่ใน GitHub สาธารณะ)
+const WASTE_COST_NAME = 'ต้นทุนงานเสีย';
+function wasteCosts_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WASTE_COST_NAME);
+  const out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(r => {
+    const id = String(r[0] || '').trim();
+    if (!id) return;
+    const num = v => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
+    out[id] = { color: num(r[2]), bw: num(r[3]) };
+  });
+  return out;
 }
 
 function wasteFind_(sh, id) {

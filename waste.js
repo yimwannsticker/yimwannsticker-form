@@ -43,6 +43,23 @@
   const whoCode = (w) => (w === "me" ? myStaff() : w);
   let staffNames = {}; // staff1 → ชื่อ (จากชีต "ผู้ใช้")
   const printedBy = {}; // month → { ชื่อ: แผ่นที่พิมพ์, _total }
+  const costsBy = {};   // month → { วัสดุ: { color, bw } } บาท/แผ่น A3 (เจ้าของร้านเท่านั้น)
+  const baht = (n) => "฿" + r2(n).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // ต้นทุนของรายการ (null = ยังไม่มีต้นทุนของวัสดุ/สีนี้)
+  function costOf(o, costs) {
+    const c = costs && costs[o.material];
+    const u = c ? c[o.color] : null;
+    return u == null ? null : o.sheets_a3 * u;
+  }
+  function moneyOf(list, costs) {
+    let sum = 0, missing = 0;
+    const miss = {};
+    list.forEach((o) => {
+      const c = costOf(o, costs);
+      if (c == null) { missing += o.sheets_a3; miss[o.material] = 1; } else sum += c;
+    });
+    return { sum, missing, miss: Object.keys(miss) };
+  }
   const whoLabel = (code) => code === "machine" ? "เครื่อง" : (staffNames[code] ? `${nameOf(WHO, code)} · ${staffNames[code]}` : nameOf(WHO, code));
   let ownerEditWho = "";
   const fWhoLabel = () => (ownerEditWho && f.who === "me" ? whoLabel(ownerEditWho) : f.who === "me" ? `ของฉัน (${me().name || ""})` : f.who === "machine" ? "เครื่อง" : "");
@@ -156,6 +173,7 @@
     if (!Array.isArray(data.items)) throw new Error(data.auth ? "ล็อคอินก่อน" : "ต้องอัปเดตโค้ด Apps Script (Code.gs) ก่อน ถึงจะใช้งานเสียได้");
     if (data.names) staffNames = data.names;
     printedBy[month] = data.printed || null;
+    costsBy[month] = data.costs || null; // มีเฉพาะบัญชีเจ้าของร้าน
     cache[month] = data.items;
     return data.items;
   }
@@ -289,14 +307,22 @@
     }
     if (listMonth !== month || mode !== "list" || !$("#wzList")) return;
     const total = items.reduce((s, o) => s + o.sheets_a3, 0);
-    let html = `<div class="wz-grand"><span>รวมทั้งเดือน</span><b>${fmt(total)}</b><span>แผ่น A3</span></div>`;
-    html += rateTable(items, printedBy[month]);
+    const printed = printedBy[month], costs = costsBy[month];
+    const allPct = printed && printed._total ? (total / printed._total) * 100 : null;
+    const money = costs && items.length ? moneyOf(items, costs) : null;
+    let html = `<div class="wz-grand"><div><span>รวมทั้งเดือน</span><b>${fmt(total)}</b><span>แผ่น A3</span></div>
+      ${allPct != null ? `<div class="wz-grand-sub">= <b class="${allPct > 5 ? "wz-bad" : ""}">${fmt(allPct)}%</b> ของแผ่นที่พิมพ์ทั้งเดือน (${fmt(printed._total)} แผ่น)</div>` : ""}
+      ${money ? `<div class="wz-grand-money">คิดเป็นเงิน <b>${baht(money.sum)}</b><small>ต้นทุนวัสดุ + หมึก ตามแท็บ “ต้นทุนงานเสีย” · เห็นเฉพาะเจ้าของร้าน</small>
+        ${money.missing ? `<small class="wz-warn">⚠️ ยังไม่มีต้นทุน: ${money.miss.map((m) => esc(nameOf(MATS, m))).join(", ")} (${fmt(money.missing)} แผ่น ไม่ได้นับเป็นเงิน)</small>` : ""}</div>` : ""}
+    </div>`;
+    html += rateTable(items, printed, costs);
     if (!items.length) html += `<p class="hint center">ยังไม่มีรายการของเดือนนี้</p>`;
     for (const [id, name, emo] of WHO) {
       const g = items.filter((o) => o.who === id);
       if (!g.length) continue;
       const sum = g.reduce((s, o) => s + o.sheets_a3, 0);
-      html += `<div class="wz-group"><div class="wz-group-head"><b>${emo} ${esc(whoLabel(id))}</b><span>${fmt(sum)} แผ่น</span></div>
+      const gm = costs ? moneyOf(g, costs) : null;
+      html += `<div class="wz-group"><div class="wz-group-head"><b>${emo} ${esc(whoLabel(id))}</b><span>${fmt(sum)} แผ่น${gm ? ` · ${baht(gm.sum)}` : ""}</span></div>
         ${g.map((o) => `<div class="wz-item">
           <div class="wz-item-main">
             <b>${esc(ALL_CAUSES[o.cause] || o.cause)}</b>
@@ -304,7 +330,7 @@
             ${o.note ? `<small>${esc(o.note)}</small>` : ""}
             ${o.recorded_by ? `<small class="wz-by">บันทึกโดย ${esc(o.recorded_by)}</small>` : ""}
           </div>
-          <div class="wz-item-num">${fmt(o.sheets_a3)}<small>แผ่น</small></div>
+          <div class="wz-item-num">${fmt(o.sheets_a3)}<small>แผ่น${costs && costOf(o, costs) != null ? `<br>${baht(costOf(o, costs))}` : ""}</small></div>
           ${canEdit(o) ? `<div class="wz-item-act">
             <button type="button" class="btn small ghost" data-act="editrow" data-v="${esc(o.recorded_at)}">แก้ไข</button>
             <button type="button" class="btn small danger" data-act="delrow" data-v="${esc(o.recorded_at)}">ลบ</button>
@@ -315,9 +341,10 @@
   }
 
   // อัตรางานเสีย = งานเสีย ÷ แผ่นที่พิมพ์ในเดือน (จากบันทึกมิเตอร์) · เครื่อง เทียบกับยอดพิมพ์ทั้งร้าน
-  function rateTable(items, printed) {
+  function rateTable(items, printed, costs) {
     if (!printed || !printed._total) return "";
     const rows = [];
+    const cell = (list) => (costs ? `<td class="wz-money">${baht(moneyOf(list, costs).sum)}</td>` : "");
     for (const [id] of WHO) {
       const w = items.filter((o) => o.who === id).reduce((s, o) => s + o.sheets_a3, 0);
       const name = id === "machine" ? "" : staffNames[id];
@@ -326,11 +353,16 @@
       const pct = p ? (w / p) * 100 : null;
       rows.push(`<tr><th>${esc(whoLabel(id))}</th><td>${fmt(w)}</td><td>${p ? fmt(p) : "–"}</td>
         <td class="${pct != null && pct > 5 ? "wz-bad" : ""}"><b>${pct == null ? "–" : fmt(pct) + "%"}</b>
-        <span class="wz-bar"><i style="width:${Math.min(100, (pct || 0) * 10)}%"></i></span></td></tr>`);
+        <span class="wz-bar"><i style="width:${Math.min(100, (pct || 0) * 10)}%"></i></span></td>${cell(items.filter((o) => o.who === id))}</tr>`);
     }
     if (!rows.length) return "";
+    // รวมทั้งร้าน = งานเสียทุกกอง เทียบยอดพิมพ์ทั้งร้าน
+    const all = items.reduce((s, o) => s + o.sheets_a3, 0);
+    const ap = (all / printed._total) * 100;
+    rows.push(`<tr class="wz-rate-total"><th>รวมทั้งร้าน</th><td>${fmt(all)}</td><td>${fmt(printed._total)}</td>
+      <td class="${ap > 5 ? "wz-bad" : ""}"><b>${fmt(ap)}%</b><span class="wz-bar"><i style="width:${Math.min(100, ap * 10)}%"></i></span></td>${cell(items)}</tr>`);
     return `<div class="wz-rate"><h3>อัตรางานเสีย</h3>
-      <table><thead><tr><th></th><th>เสีย</th><th>พิมพ์</th><th>%</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+      <table><thead><tr><th></th><th>เสีย</th><th>พิมพ์</th><th>%</th>${costs ? "<th>เงิน</th>" : ""}</tr></thead><tbody>${rows.join("")}</tbody></table>
       <p class="hint">เทียบกับแผ่นที่พิมพ์ในบันทึกมิเตอร์ของเดือนนี้ · เครื่องเทียบกับยอดพิมพ์ทั้งร้าน (${fmt(printed._total)} แผ่น)</p></div>`;
   }
 
@@ -577,6 +609,17 @@
   .wz-list-head select { flex: 1; font: inherit; font-size: 1.1rem; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); }
   .wz-grand { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 14px; border-radius: 16px; background: color-mix(in srgb, var(--primary) 10%, var(--surface)); margin-bottom: 14px; }
   .wz-grand b { font-size: 2rem; color: var(--primary); }
+  .wz-grand { flex-direction: column; align-items: center; gap: 4px; }
+  .wz-grand > div:first-child { display: flex; align-items: baseline; justify-content: center; gap: 8px; flex-wrap: wrap; }
+  .wz-grand-sub { font-size: .95rem; color: var(--muted); text-align: center; }
+  .wz-grand-sub b, .wz-grand-money b { font-size: 1.1rem; }
+  .wz-grand-sub b.wz-bad { color: var(--danger); }
+  .wz-grand-money { text-align: center; padding-top: 8px; margin-top: 2px; border-top: 1px dashed var(--border); width: 100%; }
+  .wz-grand-money b { font-size: 1.5rem; color: var(--danger); }
+  .wz-grand-money small { display: block; color: var(--muted); font-size: .78rem; margin-top: 2px; }
+  .wz-grand-money small.wz-warn { color: var(--danger); }
+  .wz-rate .wz-money { white-space: nowrap; font-weight: 600; }
+  .wz-rate tr.wz-rate-total th, .wz-rate tr.wz-rate-total td { border-top: 2px solid var(--border); font-weight: 700; }
   .wz-rate { border: 2px solid var(--border); border-radius: 16px; padding: 12px 14px; margin-bottom: 12px; }
   .wz-rate h3 { margin: 0 0 6px; font-size: 1.05rem; }
   .wz-rate table { width: 100%; border-collapse: collapse; font-size: .95rem; }
